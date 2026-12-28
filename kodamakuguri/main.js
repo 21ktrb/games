@@ -1605,7 +1605,7 @@ function draw() {
     if (a > 0.01) drawRelic(r.x, r.y, a, px1, ans, Math.hypot(r.x - p.x, r.y - p.y) < FEAT.RELIC_PICKUP_R + 0.6);
     else if (r.seen) memMark(r, (x, y, c) => { bellPath(x, y, 0.26); ctx.fillStyle = c; ctx.fill(); });
   }
-  // 鳴り貝（ホタテ。泣き貝には月色の涙としずく）
+  // 鳴り貝（金のホタテ）と泣き貝（月色の傾いた巻き貝。art9：形で見分ける）
   for (const s of F.shells) {
     if (s.got) continue;
     const ans = vis(s.revealAt, SHELL_REVEAL_TIME);
@@ -1613,15 +1613,26 @@ function draw() {
     if (a > 0.01) {
       const puff = 1 + 0.3 * Math.max(0, 1 - (now - s.revealAt) / 0.3);
       const near = Math.hypot(s.x - p.x, s.y - p.y) < SHELL_PICKUP_R + 0.6;
-      drawShell(s.x, s.y, 0.42 * puff, a, near, px1, ans);
-      if (s.weeping) drawWeepMark(s.x, s.y, 0.42 * puff, a, px1);
-      // 答えた瞬間の「チリン」：貝の形の光が1つだけ広がる
+      if (s.weeping) drawWeepShell(s.x, s.y, 0.42 * puff, a, near, px1, ans);
+      else drawShell(s.x, s.y, 0.42 * puff, a, near, px1, ans);
       const ra = now - s.revealAt;
       if (ra >= 0 && ra < 0.9) {
-        shellPath(s.x, s.y, 0.45 + ra * 1.4);
-        ctx.strokeStyle = rgba(C.SHELL, 0.45 * (1 - ra / 0.9)); ctx.lineWidth = 1 * px1; ctx.stroke();
+        if (s.weeping) {
+          // 泣き貝が答えた瞬間：巻き貝の形の光が広がらずに、下へ垂れて落ちる（しずくの輪が2つ、貝の下へ沈む）
+          conchPath(s.x, s.y, 0.45 + ra * 0.5);
+          ctx.strokeStyle = rgba(FCOL.WEEP, 0.45 * (1 - ra / 0.9)); ctx.lineWidth = 1 * px1; ctx.stroke();
+          for (let k = 0; k < 2; k++) {
+            const t = Math.max(0, ra - k * 0.2);
+            ctx.beginPath(); ctx.ellipse(s.x + 0.1, s.y + 0.5 + t * 1.6, 0.12 + t * 0.6, 0.05 + t * 0.2, 0, 0, Math.PI * 2);
+            ctx.strokeStyle = rgba(FCOL.WEEP, 0.4 * Math.max(0, 1 - t / 0.7)); ctx.stroke();
+          }
+        } else {
+          // 鳴り貝が答えた瞬間の「チリン」：ホタテの形の光が1つだけ広がる
+          shellPath(s.x, s.y, 0.45 + ra * 1.4);
+          ctx.strokeStyle = rgba(C.SHELL, 0.45 * (1 - ra / 0.9)); ctx.lineWidth = 1 * px1; ctx.stroke();
+        }
       }
-    } else if (s.seen) memMark(s, (x, y, c) => { shellPath(x, y, 0.3); ctx.fillStyle = c; ctx.fill(); });
+    } else if (s.seen) memMark(s, (x, y, c) => { if (s.weeping) conchPath(x, y, 0.3); else shellPath(x, y, 0.3); ctx.fillStyle = c; ctx.fill(); });
   }
   const offHeard = [];
   // ミミナリ（光線が当たった瞬間だけ。光を吸う黒いもや）
@@ -2682,17 +2693,63 @@ function tearPath(x, y, s) {
   ctx.beginPath(); ctx.moveTo(x, y - s * 1.5);
   ctx.quadraticCurveTo(x + s, y - s * 0.1, x, y + s); ctx.quadraticCurveTo(x - s, y - s * 0.1, x, y - s * 1.5); ctx.closePath();
 }
-// 泣き貝（拾う前）：貝のまわりに月色のにじみが震え、涙のしずくが1つ、ゆっくり落ちて消える
-function drawWeepMark(x, y, R, a, px1) {
-  R = Math.max(R, 7 * px1);
+// 泣き貝の形（art9）：鳴り貝（扇形のホタテ・金）と形で見分けられるよう、右へ傾いた細長い巻き貝にする。
+// とがった螺塔（段のついた巻き）→ふくらんだ体層→下の細い水管の先。釣鐘（遺り鈴）と違って左右非対称で傾いている。
+// x,y が貝の中心、R は大きさ（ホタテと同じ R で、高さはほぼ同じ・幅は細い）
+const CONCH_TILT = 0.42;
+const CONCH_OUT = [[0, -1.18], [0.17, -0.86], [0.11, -0.8], [0.33, -0.5], [0.25, -0.43], [0.52, -0.12], [0.58, 0.12], [0.5, 0.42], [0.3, 0.72], [0.07, 1.0],
+  [-0.05, 0.8], [-0.3, 0.52], [-0.48, 0.18], [-0.46, -0.08], [-0.26, -0.38], [-0.3, -0.44], [-0.12, -0.72], [-0.15, -0.78]];
+function conchPt(x, y, R, u, v) {
+  const c = Math.cos(CONCH_TILT), s = Math.sin(CONCH_TILT);
+  return [x + (u * c - v * s) * R, y + (u * s + v * c) * R];
+}
+function conchPath(x, y, R) {
+  ctx.beginPath();
+  CONCH_OUT.forEach(([u, v], k) => { const q = conchPt(x, y, R, u, v); k ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
+  ctx.closePath();
+}
+// 巻きの筋（縫合線）と、体層の右下に開いた細長い口
+function conchDetail(x, y, R) {
+  ctx.beginPath();
+  for (const [u0, v0, u1, v1, cu, cv] of [[-0.13, -0.74, 0.14, -0.83, 0.02, -0.72], [-0.27, -0.4, 0.29, -0.47, 0.02, -0.35], [-0.45, -0.06, 0.52, -0.12, 0.05, 0.02]]) {
+    const a = conchPt(x, y, R, u0, v0), b = conchPt(x, y, R, u1, v1), c = conchPt(x, y, R, cu, cv);
+    ctx.moveTo(a[0], a[1]); ctx.quadraticCurveTo(c[0], c[1], b[0], b[1]);
+  }
+}
+function conchMouth(x, y, R) {
+  const q = conchPt(x, y, R, 0.2, 0.36);
+  ctx.beginPath(); ctx.ellipse(q[0], q[1], R * 0.14, R * 0.34, CONCH_TILT + 0.28, 0, Math.PI * 2);
+}
+// 泣き貝（拾う前）：月色の傾いた巻き貝。口から涙のしずくが1つずつ、ゆっくりしたたって消える（震え・点滅はしない）
+function drawWeepShell(x, y, R, a, near, px1, ans = 0) {
+  R = Math.max(R * 1.08, 8 * px1);   // 細長い形なので、ホタテより少しだけ大きく（スマホでも巻きの段が見えるように）
   const gco = ctx.globalCompositeOperation;
   ctx.globalCompositeOperation = 'lighter';
-  const tr = Math.sin(now * 31) * 0.6 * px1;
-  soft(softSprite(...FCOL.WEEP), x + tr, y, R * 2.3, (0.1 + 0.05 * Math.sin(now * 2.2)) * a);
-  const t = (now * 0.45 + x * 0.37) % 1;
-  tearPath(x + R * 0.62, y + R * 0.45 + t * R * 0.9, Math.max(0.07, 2.2 * px1));
-  ctx.fillStyle = rgba(FCOL.WEEP, 0.85 * a * (1 - t)); ctx.fill();
+  const W = FCOL.WEEP, Wn = mix(FCOL.WEEP, [255, 255, 255], 0.5);
+  soft(softSprite(...W), x, y, R * (2.2 + 1.6 * ans), (0.18 + 0.36 * ans) * a);
+  conchPath(x, y, R);
+  ctx.fillStyle = rgba(ans > 0.05 ? Wn : W, (0.2 + 0.33 * ans) * a); ctx.fill();
+  ctx.lineJoin = 'round'; ctx.lineWidth = (1.4 + 0.6 * ans) * px1;
+  ctx.strokeStyle = rgba(ans > 0.05 ? Wn : W, a); ctx.stroke();
+  conchDetail(x, y, R);
+  ctx.strokeStyle = rgba(Wn, (0.55 + 0.4 * ans) * a); ctx.lineWidth = 1.1 * px1; ctx.stroke();
+  conchMouth(x, y, R);
+  ctx.strokeStyle = rgba(Wn, 0.7 * a); ctx.lineWidth = 1 * px1; ctx.stroke();
+  // 涙：口の下（水管の先の手前）から、ゆっくり落ちて消える
+  drawWeepMark(x, y, R, a, px1);
+  if (near) {
+    conchPath(x, y - R * 0.04, R * (1.2 + 0.05 * Math.sin(now * 3)));
+    ctx.lineWidth = 1 * px1; ctx.strokeStyle = rgba(Wn, a * 0.6); ctx.stroke();
+  }
+  ctx.lineJoin = 'miter';
   ctx.globalCompositeOperation = gco;
+}
+// 泣き貝の涙のしずく（口からしたたる。2.2秒に1粒）
+function drawWeepMark(x, y, R, a, px1) {
+  const t = (now * 0.45 + x * 0.37) % 1;
+  const q = conchPt(x, y, R, 0.24, 0.66);
+  tearPath(q[0], q[1] + t * R * 1.0, Math.max(0.07, 2.4 * px1));
+  ctx.fillStyle = rgba(FCOL.WEEP, 0.9 * a * (1 - t)); ctx.fill();
 }
 // 泣き貝を持っている間：コダマのそばに月色の淡い光と涙の点。鳴く0.6秒前から光が震える（Shift が間に合うように）
 function drawWeepHalo(p, px1) {
@@ -2808,17 +2865,24 @@ function drawHUD() {
   }
   ctx.textAlign = 'right'; ctx.font = `400 12px ${FONT_GOTHIC}`; ctx.fillStyle = COL.TEXT;
   const sy = top + 32;
-  // 鳴り貝：ホタテ形の記号を3つ（拾った分を金色に。DESIGN 4-4）。泣き貝を持っている間は、その1つに涙の点。鳴く0.6秒前から震える
+  // 鳴り貝：ホタテ形の記号を3つ（拾った分を金色に。DESIGN 4-4）。泣き貝を持っている間は、その1つを月色の巻き貝に。鳴く0.6秒前から震える
   const warn = FX.weepWarn(F, F.hush);
   for (let k = 0; k < (F.rest ? 0 : 3); k++) {   // 凪の間には鳴り貝が無いので出さない
     const isWeep = F.weep && k === F.weepSlot;
     const jx = isWeep ? Math.sin(now * 53) * 1.6 * warn : 0;
     const x = right - 8 - (2 - k) * 20 + jx;
-    shellPath(x, sy, 6.2);
     ctx.lineJoin = 'round'; ctx.lineWidth = 1.2;
-    if (k < F.got) { ctx.fillStyle = COL.SHELL; ctx.fill(); } else { ctx.strokeStyle = 'rgba(255,209,102,0.45)'; ctx.stroke(); }
+    if (isWeep) {
+      // 泣き貝を持っている間：その1つを月色の巻き貝の記号にして、口から涙（art9。形で見分ける）
+      conchPath(x, sy, 6.6); ctx.fillStyle = rgba(FCOL.WEEP, 0.85); ctx.fill();
+      conchDetail(x, sy, 6.6); ctx.strokeStyle = 'rgba(5,7,15,0.55)'; ctx.lineWidth = 1; ctx.stroke();
+      const q = conchPt(x, sy, 6.6, 0.24, 0.7);
+      tearPath(q[0] + 1, q[1] + 4, 2.2); ctx.fillStyle = rgba(FCOL.WEEP, 0.75 + 0.25 * warn); ctx.fill();
+    } else {
+      shellPath(x, sy, 6.2);
+      if (k < F.got) { ctx.fillStyle = COL.SHELL; ctx.fill(); } else { ctx.strokeStyle = 'rgba(255,209,102,0.45)'; ctx.stroke(); }
+    }
     ctx.lineJoin = 'miter';
-    if (isWeep) { tearPath(x + 6, sy + 6, 2.2); ctx.fillStyle = rgba(FCOL.WEEP, 0.75 + 0.25 * warn); ctx.fill(); }
   }
   ctx.fillStyle = COL.TEXT;
   if (!F.rest) ctx.fillText('鳴り貝', right - 60, sy);
