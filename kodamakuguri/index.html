@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>コダマクグリ</title>
+<link rel="artifact-thumbnail" href="art/thumb.png">
+<meta name="description" content="音を鳴らせば見える。でも、聞かれる。闇の洞窟を、鈴のこだまだけを頼りに潜っていく。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://21sanktrbgames.github.io/games/kodamakuguri/">
+<meta property="og:title" content="コダマクグリ">
+<meta property="og:description" content="音を鳴らせば見える。でも、聞かれる。闇の洞窟を、鈴のこだまだけを頼りに潜っていく。">
+<meta property="og:image" content="https://21sanktrbgames.github.io/games/kodamakuguri/art/thumb.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="コダマクグリ">
+<meta name="twitter:description" content="音を鳴らせば見える。でも、聞かれる。">
+<meta name="twitter:image" content="https://21sanktrbgames.github.io/games/kodamakuguri/art/thumb.png">
+<style>
+  /* 色は DESIGN.md 2章 */
+  :root {
+    --bg: #05070f;
+    --ink: #d8e6f5;
+    --dim: #7d8fae;
+    --cyan: #7fe8ff;
+    --gold: #ffd166;
+    --mincho: "Shippori Mincho", "Yu Mincho", "YuMincho", "Hiragino Mincho ProN", serif;
+    --gothic: "Zen Kaku Gothic New", "Yu Gothic", "YuGothic", "Hiragino Sans", "Meiryo", sans-serif;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overflow: hidden;
+    font-family: var(--gothic); user-select: none; -webkit-user-select: none; touch-action: none; overscroll-behavior: none; }
+  canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: crosshair; }
+  .overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(5, 7, 15, 0.35), rgba(5, 7, 15, 0.9)); z-index: 10; padding: 16px; overflow-y: auto; }
+  .overlay.show { display: flex; }
+  .card { max-width: 560px; width: 100%; text-align: center; margin: auto; }
+  h1 { font-family: var(--mincho); font-size: clamp(38px, 10vw, 66px); letter-spacing: 0.22em; margin: 0; font-weight: 600;
+    color: #ffffff; text-shadow: 0 0 16px rgba(127, 232, 255, 0.75), 0 0 40px rgba(127, 232, 255, 0.35); transition: text-shadow .4s; }
+  h1.lit { text-shadow: 0 0 22px rgba(127, 232, 255, 1), 0 0 70px rgba(127, 232, 255, 0.6); }
+  .kana { font-family: var(--mincho); color: var(--dim); letter-spacing: 0.5em; font-size: 14px; margin: 4px 0 14px; }
+  .tag { font-family: var(--mincho); color: var(--ink); margin: 0 0 22px; letter-spacing: 0.12em; font-size: 16px; }
+  .diff { margin: 0 0 6px; }
+  .diff .lbl { color: var(--dim); font-size: 13px; margin-right: 8px; }
+  .diff button { margin: 0 3px; }
+  .diffdesc { color: var(--dim); font-size: 13px; min-height: 1.5em; margin-bottom: 18px; }
+  button.btn { font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: 1px solid var(--cyan);
+    border-radius: 6px; padding: 8px 20px; cursor: pointer; letter-spacing: 0.1em; }
+  button.btn:hover, button.btn.sel { background: rgba(127, 232, 255, 0.15); color: #ffffff; }
+  button.btn:active { background: rgba(127, 232, 255, 0.3); color: #ffffff; }
+  button.btn.main { font-size: 19px; padding: 10px 44px; letter-spacing: 0.3em; }
+  .ctrl { color: var(--dim); font-size: 13px; margin-top: 20px; line-height: 1.8; white-space: pre-wrap; }
+  .ctrl .touch { display: none; }
+  body.touch .ctrl .pc { display: none; }
+  body.touch .ctrl .touch { display: inline; }
+  .best { color: var(--ink); font-size: 14px; margin-top: 16px; min-height: 1.4em; }
+  .soundnote { color: var(--dim); font-size: 12px; margin-top: 14px; }
+  .tapstart { color: var(--cyan); font-size: 14px; margin-top: 10px; animation: breathe 2.4s ease-in-out infinite; }
+  .tapstart .touch { display: none; } body.touch .tapstart .pc { display: none; } body.touch .tapstart .touch { display: inline; }
+  .tapstart.hide { display: none; }
+  @keyframes breathe { 50% { opacity: 0.45; } }
+  ol.howto { text-align: left; display: inline-block; font-family: var(--mincho); font-size: clamp(13px, 4vw, 18px); line-height: 2.2; white-space: nowrap; margin: 0 0 26px; padding-left: 1.6em; }
+  h2 { font-family: var(--mincho); font-size: 28px; letter-spacing: 0.2em; margin: 0 0 6px; color: #ffffff; font-weight: 600;
+    text-shadow: 0 0 14px rgba(127, 232, 255, 0.6); }
+  .line { font-family: var(--mincho); color: var(--ink); margin-bottom: 14px; }
+  .note { color: var(--dim); font-size: 13px; margin: 4px 0 22px; }
+  .stack button { display: block; margin: 10px auto; min-width: 220px; }
+  .ranklbl { color: var(--dim); font-size: 13px; letter-spacing: 0.2em; }
+  .rank { font-family: var(--mincho); font-size: 50px; margin: 0 0 2px; color: var(--gold); text-shadow: 0 0 20px rgba(255, 209, 102, 0.55); letter-spacing: 0.2em; }
+  .rankword { font-family: var(--mincho); color: var(--ink); font-size: 14px; margin-bottom: 8px; }
+  .rechead { color: var(--dim); font-size: 13px; letter-spacing: 0.3em; margin-top: 10px; }
+  table.score { margin: 6px auto 10px; border-collapse: collapse; font-size: 15px; min-width: 280px; }
+  table.score td { padding: 3px 12px; border-bottom: 1px solid rgba(127, 232, 255, 0.1); text-align: left; }
+  table.score td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  table.score tr.total td { font-size: 19px; color: var(--gold); border-bottom: 0; padding-top: 8px; }
+  .newbest { color: var(--gold); font-size: 14px; min-height: 1.3em; margin-bottom: 12px; }
+  #pauseBtn { position: fixed; bottom: max(10px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 5; width: 38px; height: 38px;
+    border-radius: 50%; border: 1px solid rgba(127, 232, 255, 0.35); background: rgba(5, 7, 15, 0.5); color: var(--ink);
+    font-size: 13px; display: none; cursor: pointer; }
+  body.playing.touch #pauseBtn { display: block; }
+  /* セーフエリア（main.js が読んで HUD と鈴ボタンを内側に寄せる） */
+  :root { --sat: env(safe-area-inset-top, 0px); --sar: env(safe-area-inset-right, 0px); --sab: env(safe-area-inset-bottom, 0px); --sal: env(safe-area-inset-left, 0px); }
+  /* 恵みの選択画面（DESIGN 4-10。結果画面と同じ書体・枠） */
+  #boon { background: radial-gradient(ellipse at center, rgba(12, 18, 34, 0.80), rgba(5, 7, 15, 0.95)); }
+  #boon .line { margin-bottom: 18px; }
+  .boonopts { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin: 6px 0 14px; }
+  button.boonopt { font: inherit; color: var(--ink); background: rgba(5, 7, 15, 0.55); border: 1px solid rgba(127, 232, 255, 0.45); border-radius: 8px;
+    width: 220px; min-height: 120px; padding: 14px 12px 12px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    position: relative; transition: background .15s, border-color .15s, transform .15s, opacity .3s; }
+  button.boonopt .bkey { position: absolute; top: 6px; left: 9px; font-size: 11px; color: var(--dim); }
+  body.touch button.boonopt .bkey { display: none; }
+  button.boonopt .bname { font-family: var(--mincho); font-size: 21px; letter-spacing: 0.18em; color: #ffffff; text-shadow: 0 0 12px rgba(127, 232, 255, 0.5); }
+  button.boonopt .bdesc { font-family: var(--mincho); font-size: 13.5px; word-break: keep-all; overflow-wrap: anywhere; color: var(--ink); line-height: 1.6; }
+  button.boonopt.sel, button.boonopt:hover { background: rgba(127, 232, 255, 0.14); border-color: var(--cyan); transform: translateY(-2px); }
+  button.boonopt.chosen { background: rgba(255, 209, 102, 0.18); border-color: var(--gold); }
+  .boonopts:has(.chosen) button.boonopt:not(.chosen) { opacity: 0.25; }
+  .boonhow { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .boonhow .touch { display: none; } body.touch .boonhow .pc { display: none; } body.touch .boonhow .touch { display: inline; }
+  /* 結果・浮上の確かめ：後ろのゲームの文字や HUD が透けて読めないよう、幕を濃く（QA 目黒 軽微3・千早 M-6） */
+  #result, #surface { background: radial-gradient(ellipse at center, rgba(5, 7, 15, 0.86), rgba(5, 7, 15, 0.97)); }
+  /* 恵みの札：句点が行の頭に来ないように（千早 L-1） */
+  button.boonopt .bdesc { line-break: strict; }
+  /* タイトルの操作説明：ひとまとまりの途中で折り返さない（千早 L-11） */
+  .ctrl .nw { white-space: nowrap; }
+  /* 高さ 721〜940px：内訳の行が増えた結果画面がはみ出さないよう、少しだけ詰める（目黒 軽微1。内訳がいちばん多いと、詰めない高さは約914px） */
+  @media (min-height: 721px) and (max-height: 940px) {
+    #result { padding-block: 10px; }
+    #result h2 { font-size: 24px; margin-bottom: 2px; }
+    #result .line { margin-bottom: 6px; }
+    #result .rank { font-size: 40px; }
+    #result .rankword { margin-bottom: 2px; }
+    #result .rechead { margin-top: 4px; }
+    #result table.score { font-size: 14px; margin: 3px auto 5px; }
+    #result table.score td { padding: 1px 12px; }
+    #result table.score tr.total td { font-size: 18px; padding-top: 4px; }
+    #result .newbest { margin-bottom: 4px; }
+    #result .stack button { margin: 7px auto; }
+  }
+  @media (min-height: 721px) and (max-height: 780px) {
+    #result h2 { font-size: 22px; }
+    #result .rank { font-size: 36px; }
+    #result table.score { font-size: 13px; margin: 2px auto 4px; }
+    #result table.score tr.total td { font-size: 16px; }
+    #result .stack button { margin: 6px auto; }
+  }
+  /* 低い画面・横向き（高さ631pxなど）でも結果画面のボタンが収まるように詰める */
+  @media (max-height: 720px) {
+    .overlay { align-items: flex-start; }
+    #result h2 { font-size: 22px; margin-bottom: 2px; }
+    #result .line { margin-bottom: 6px; }
+    #result .rank { font-size: 36px; }
+    #result .rankword { margin-bottom: 2px; }
+    #result .rechead { margin-top: 4px; }
+    #result table.score { font-size: 13px; margin: 2px auto 4px; }
+    #result table.score td { padding: 1px 10px; }
+    #result table.score tr.total td { font-size: 16px; padding-top: 4px; }
+    #result .newbest { margin-bottom: 4px; }
+    #result .stack button { margin: 4px auto; }
+    #result { padding-block: 8px; }                       /* 内訳がいちばん多いときでも 700px で収まるように（柏木） */
+    #result .rank { font-size: 32px; line-height: 1.15; }
+    button.boonopt { min-height: 96px; width: 200px; }
+  }
+  @media (min-height: 461px) and (max-height: 660px) {   /* 360×640 など：内訳がいちばん多いときでも収まるように（柏木） */
+    #result table.score td { line-height: 1.3; }
+    #result .rank { font-size: 28px; }
+    #result h2 { font-size: 20px; }
+  }
+  /* 今日の洞窟の見出し（#resDaily。main.js が作る）と2行の自己ベストが増えた分を詰める（柏木。内訳がいちばん多いときに 721px で約43px はみ出していた） */
+  @media (min-height: 461px) and (max-height: 880px) {
+    #result #resDaily { margin: 0 !important; font-size: 12px !important; line-height: 1.4; }
+    #result .newbest { line-height: 1.35; }
+    #result .ranklbl, #result .rechead { display: none; }   /* 「ランク」「記録」の小見出し：ランクの字と表があれば分かる */
+  }
+  @media (max-height: 460px) {
+    #result .card { max-width: 760px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; align-items: center; }
+    #result h2, #result .line { grid-column: 1 / -1; }
+    #result table.score { grid-column: 2; grid-row: 3 / span 5; }
+    #result .stack { grid-column: 1 / -1; display: flex; justify-content: center; gap: 10px; }
+    #result .stack button { margin: 4px; min-width: 160px; }
+    #result table.score td { padding-top: 1px; padding-bottom: 1px; line-height: 1.25; }
+    #result .card { padding-block: 0; }
+  }
+  /* 横向き：今日の洞窟の見出しが1行増えても、表が右の列の上から入るように（行の番号で決めず、空いている所へ詰める。柏木） */
+  @media (max-height: 460px) {
+    #result .card { grid-auto-flow: row dense; }
+    #result #resDaily { margin: 0 !important; font-size: 12px !important; }
+    #result .ranklbl, #result .rank, #result .rankword, #result .rechead, #result .newbest { grid-column: 1; }
+    #result table.score { grid-row: auto / span 6; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="コダマクグリのゲーム画面"></canvas>
+<button id="pauseBtn" aria-label="ひと休み">II</button>
+
+<div class="overlay show" id="title">
+  <div class="card">
+    <h1 id="titleText">コダマクグリ</h1>
+    <div class="kana">木霊潜り</div>
+    <p class="tag">音を鳴らせば見える。でも、聞かれる。</p>
+    <div class="diff"><span class="lbl">難易度</span><button class="btn" data-diff="nagi">凪</button><button class="btn sel" data-diff="shio">潮</button><button class="btn" data-diff="arashi">嵐</button></div>
+    <div class="diffdesc" id="diffDesc">潮：ふつうの潜行。</div>
+    <button class="btn main" id="startBtn">はじめる</button>
+    <div class="tapstart" id="tapStart"><span class="pc">画面をクリックして始める</span><span class="touch">タップして始める</span></div>
+    <div class="rk-open"><button class="btn" id="dailyBtn">今日の洞窟</button><button class="btn" id="rankBtn">ランキング</button></div><!-- ranking.js（柏木） -->
+    <div class="best" id="bestLine"></div>
+    <div class="ctrl"><span class="pc">移動　WASD／矢印　　鈴　Space 長押しで強く　　鳴り石　クリック　　息を潜める　Shift</span><span class="touch"><span class="nw">左下で泳ぐ</span>　　<span class="nw">右下のボタンを長押しで鈴</span>　　<span class="nw">画面をタップで鳴り石</span></span></div>
+    <div class="soundnote">音を出して遊んでください。イヤホン推奨。</div>
+    <div class="pnl-open"><button class="btn sub" data-open="settings">設定</button><button class="btn sub" data-open="glossary">用語・説明</button></div><!-- 中身は settings.js（柏木） -->
+  </div>
+</div>
+
+<div class="overlay" id="howto">
+  <div class="card">
+    <ol class="howto">
+      <li>鈴を鳴らすと、音が届いた所だけ見える。</li>
+      <li>音は、洞窟に棲むミミナリにも聞こえる。</li>
+      <li>鳴り貝を3つ集めて、底門から深くへ。</li>
+    </ol><br>
+    <button class="btn main" id="diveBtn">潜る</button>
+  </div>
+</div>
+
+<div class="overlay" id="pause">
+  <div class="card">
+    <h2>ひと休み</h2>
+    <div class="note">洞窟の中の時間は止まっている。</div>
+    <div class="stack">
+      <button class="btn main" id="resumeBtn">続ける</button>
+      <button class="btn" id="restartBtn">最初からやり直す</button>
+      <button class="btn" id="quitBtn">タイトルへ</button>
+    </div>
+    <div class="pnl-open"><button class="btn sub" data-open="settings">設定</button><button class="btn sub" data-open="glossary">用語・説明</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="result">
+  <div class="card">
+    <h2 id="resTitle">潜行終了</h2>
+    <div class="line" id="resLine"></div>
+    <div class="ranklbl">ランク</div>
+    <div class="rank" id="resRank">波</div>
+    <div class="rankword" id="resRankWord"></div>
+    <div class="rechead">記録</div>
+    <table class="score" id="resTable"></table>
+    <div class="newbest" id="resBest"></div>
+    <div class="stack">
+      <button class="btn main" id="againBtn">もう一度潜る</button>
+      <!-- 「ランキングに載せる」は「タイトルへ」の横（結果画面の高さを増やさない）。送った結果もこのボタンの文字で見せる（ranking.js・柏木） -->
+      <div class="rkrow" id="rkRow"><button class="btn" id="toTitleBtn">タイトルへ</button><button class="btn" id="rkPostBtn" hidden>ランキングに載せる</button></div>
+      <span class="rksr" id="rkPostMsg" aria-live="polite"></span>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="boon">
+  <div class="card">
+    <h2>恵みを一つ</h2>
+    <div class="line" id="boonLine">遺り鈴が、昔の誰かの声で鳴った。</div>
+    <div class="boonopts" id="boonOpts"></div>
+    <div class="note" style="margin:0">この潜行のあいだ、ずっと続く。</div>
+    <div class="boonhow"><span class="pc" id="boonHowPc">クリック、または 1／2</span><span class="touch">札をタップ</span></div>
+  </div>
+</div>
+
+<!-- 凪の間の「浮上の口」（TUNING 15-7・program3 の案）。言葉は仮（星野さん待ち） -->
+<div class="overlay" id="surface">
+  <div class="card">
+    <h2>水面へ帰る</h2>
+    <div class="line" id="surfLine">上から、かすかに光が差している。</div>
+    <div class="note" id="surfNote"></div>
+    <div class="stack">
+      <button class="btn main" id="surfYesBtn">帰る</button>
+      <button class="btn" id="surfNoBtn">まだ潜る</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="./main.js"></script>
+<script type="module" src="./ranking.js"></script>
+</body>
+</html>
