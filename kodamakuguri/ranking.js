@@ -106,12 +106,12 @@ const CSS = `
 .rk-tabs .grp { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .rk-tabs .grp > span { font-size: 11px; color: var(--dim); letter-spacing: 0.1em; }
 .rk-tabs .grp > div { display: flex; gap: 4px; }
-.rk-tabs button { font: inherit; font-size: 14px; color: var(--dim); background: transparent; border: 1px solid rgba(127, 232, 255, 0.3); border-radius: 6px; padding: 6px 11px; cursor: pointer; min-height: 40px; }
+.rk-tabs button { font: inherit; font-size: 14px; color: var(--dim); background: transparent; border: 1px solid rgba(127, 232, 255, 0.3); border-radius: 6px; padding: 6px 11px; cursor: pointer; min-height: 40px; min-width: 44px; }
 .rk-tabs button[aria-selected=true] { color: #ffffff; border-color: var(--cyan); background: rgba(127, 232, 255, 0.15); }
 .rk-tabs .daily button[aria-selected=true] { border-color: var(--gold); background: rgba(255, 209, 102, 0.14); }
 .rk-tabs .sep { width: 1px; align-self: stretch; background: rgba(127, 232, 255, 0.15); margin: 0 4px; }
 .rk-sub { display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: 12px; margin: 0 0 6px; min-height: 30px; gap: 8px; }
-.rk-sub button { font: inherit; font-size: 12px; color: var(--cyan); background: transparent; border: 1px solid rgba(127, 232, 255, 0.3); border-radius: 5px; padding: 3px 9px; cursor: pointer; min-height: 30px; }
+.rk-sub button { font: inherit; font-size: 12px; color: var(--cyan); background: transparent; border: 1px solid rgba(127, 232, 255, 0.3); border-radius: 5px; padding: 5px 12px; cursor: pointer; min-height: 36px; }
 table.rk { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 table.rk td { padding: 5px 4px; border-bottom: 1px solid rgba(127, 232, 255, 0.08); }
 table.rk td.r { width: 2.6em; text-align: right; color: var(--dim); padding-right: 8px; }
@@ -120,7 +120,9 @@ table.rk td.d { width: 5.2em; text-align: right; color: var(--dim); font-size: 1
 table.rk td.s { width: 5em; text-align: right; }
 table.rk tr.top1 td.r, table.rk tr.top2 td.r, table.rk tr.top3 td.r { color: var(--gold); }
 table.rk tr.me td { background: rgba(255, 209, 102, 0.16); color: #ffffff; }
-table.rk tr.me td.n::after { content: '（あなた）'; font-family: var(--gothic); font-size: 11px; color: var(--gold); margin-left: 4px; }
+table.rk tr.me td.n::after { content: '（あなた）'; display: inline-block; white-space: nowrap; font-family: var(--gothic); font-size: 11px; color: var(--gold); margin-left: 4px; }
+.rk-retry { display: block; margin: 10px auto 0; font: inherit; font-size: 14px; color: var(--cyan); background: transparent; border: 1px solid rgba(127, 232, 255, 0.4); border-radius: 6px; padding: 6px 16px; min-height: 40px; cursor: pointer; }
+#rkDailyBest { color: var(--dim); font-size: 12px; margin-top: 6px; min-height: 1.3em; letter-spacing: 0.04em; }
 .rk-me { margin-top: 10px; border-top: 1px dashed rgba(255, 209, 102, 0.35); padding-top: 6px; }
 .rk-empty { color: var(--dim); font-size: 14px; text-align: center; padding: 24px 0; font-family: var(--mincho); }
 #rkName { z-index: 14; background: radial-gradient(ellipse at center, rgba(8, 16, 34, 0.96), rgba(5, 7, 15, 0.99)); }
@@ -132,7 +134,7 @@ table.rk tr.me td.n::after { content: '（あなた）'; font-family: var(--goth
 @media (max-height: 940px) { #result .stack .rkrow { margin: 7px auto; } }
 @media (max-height: 720px) { #result .stack .rkrow { margin: 4px auto; } }
 @media (max-height: 460px) { #result .stack .rkrow { margin: 4px; } #result .stack .rkrow.two button { flex-basis: 160px; } }
-@media (max-width: 380px) { .rk-tabs button { padding: 6px 8px; font-size: 13px; } table.rk { font-size: 13px; } table.rk td.d { width: 4.4em; } }
+@media (max-width: 380px) { .rk-tabs button { padding: 6px 6px; font-size: 13px; } table.rk { font-size: 13px; } table.rk td.d { width: 4.4em; } }
 `;
 
 const RANKING_HTML = `
@@ -170,7 +172,7 @@ const isTouch = () => document.body.classList.contains('touch');
 
 // ---------- 名前の入力 ----------
 // 見た目の1文字ずつ数える。制御文字などはここで取る（NG ワードなどの細かい確かめはサーバー）
-const nameLen = s => Array.from(s.trim()).length;
+const nameLen = s => Array.from(s.normalize('NFC').replace(/\s+/gu, ' ').trim()).length;
 function localNameError(s) {
   if (/[\p{Cc}\p{Cf}]/u.test(s)) return NAME_ERR.name_char;
   const n = nameLen(s);
@@ -282,6 +284,7 @@ async function postRun() {
     if (r.error === 'too_soon') { setPost({ text: '少し待って、もう一度', act: 'send', note: '続けて送れません。少し待ってから、もう一度押してください。' }); return; }
     if (r.error === 'not_ready') { setPost({ text: 'ランキングは準備中', note: 'ランキングは準備中です。' }); return; }
     if (r.error === 'offline' || r.error === 'server') { setPost({ text: 'いまは送れない（再送）', act: 'send', note: 'いまは送れません。押すと、もう一度送ります。' }); return; }
+    if (r.error === 'daily_date') { setPost({ text: '日付が変わった', note: '日付が変わったため、載せられなかった。' }); summary = null; return; }
     setPost({ text: '受け付けられなかった', note: 'この記録は受け付けられなかった。' });   // 確かめで弾かれた（形・点・時間・日付など）
     summary = null;
     return;
@@ -289,7 +292,7 @@ async function postRun() {
 }
 
 // ---------- 一覧 ----------
-let built = false, openFrom = null, cur = 0, dailyDate = null, reqNo = 0;
+let built = false, openFrom = null, cur = 0, dailyDate = null, reqNo = 0, focusMe = false;
 function build() {
   if (built) return;
   built = true;
@@ -322,7 +325,8 @@ export function openRanking(view, from) {
   build();
   const ov = from || document.querySelector('.overlay.show:not(.panel)')?.id || null;
   openFrom = ov; if (ov) $(ov)?.classList.remove('show');
-  dailyDate = (view && view.date) || todayKey();
+  dailyDate = (view && view.date) || todayKey();   // 毎回、渡された日（無ければ今日）から
+  focusMe = ov === 'result';   // 結果画面の「n位　見る」から：読み終えたら自分の行へ寄せる
   const i = view && view.board === 'normal' ? TABS.findIndex(t => t.diff === view.diff) : 0;
   $('ranking').classList.add('show'); $('ranking').scrollTop = 0;
   selectTab(Math.max(0, i));
@@ -350,8 +354,15 @@ async function load() {
   const { id } = readRank(); if (id) q.id = id;
   const r = await call('GET', q);
   if (no !== reqNo || !isRankingOpen()) return;
-  if (!r.ok) { body.innerHTML = `<div class="rk-empty">${r.error === 'not_ready' ? 'ランキングは準備中。' : 'いまは見られません。'}</div>`; return; }
+  const wantMe = focusMe; focusMe = false;   // 寄せるのは開いて最初の板だけ
+  if (!r.ok) {
+    if (r.error === 'not_ready') { body.innerHTML = '<div class="rk-empty">ランキングは準備中。</div>'; return; }
+    body.innerHTML = '<div class="rk-empty">いまは見られません。<button type="button" class="rk-retry">もう一度読む</button></div>';
+    body.querySelector('.rk-retry').onclick = () => { uiSound(); load(); };
+    return;
+  }
   renderList(body, r);
+  if (wantMe) { const me = body.querySelector('tr.me'); if (me) me.scrollIntoView({ block: 'center' }); }
 }
 const rowHtml = x => `<tr class="${x.me ? 'me ' : ''}${x.rank <= 3 ? 'top' + x.rank : ''}"><td class="r">${x.rank}</td><td class="n">${esc(x.name)}</td>` +
   `<td class="d">第${x.depth}層${x.surfaced ? '↑' : ''}</td><td class="s">${x.score}</td></tr>`;
@@ -372,6 +383,19 @@ function startDaily() {
   } catch (e) { console.warn('[ranking] startRun', e); }
   const m = document.querySelector('#bestLine'); if (m) m.textContent = '今日の洞窟は、まだ準備中。';
 }
+// タイトル：今日の洞窟の自己ベスト（kodamakuguri-v1 の daily = { date, best, depth }。堅田さんが書く。ここは読むだけ）
+function dailyBestText() {
+  const d = loadStore().daily;
+  if (d && typeof d === 'object' && d.date === todayKey()) return `今日の洞窟　自己ベスト ${Number(d.best) || 0}点`;
+  return '今日の洞窟は、まだ潜っていない';
+}
+function showDailyBest() {
+  let el = $('rkDailyBest');
+  const open = document.querySelector('#title .rk-open');
+  if (!el && open) { el = document.createElement('div'); el.id = 'rkDailyBest'; open.after(el); }
+  if (el) el.textContent = dailyBestText();
+}
+
 // キー：一覧・名前の入力が開いている間は main.js にキーを渡さない
 window.addEventListener('keydown', e => {
   const nameOpen = $('rkName')?.classList.contains('show');
@@ -396,6 +420,9 @@ function boot() {
   $('dailyBtn')?.addEventListener('click', e => { e.stopPropagation(); startDaily(); });
   $('rankBtn')?.addEventListener('click', e => { e.stopPropagation(); uiSound(); openRanking(null, 'title'); });
   $('rkPostBtn')?.addEventListener('click', e => { e.stopPropagation(); onPostClick(); });
+  showDailyBest();
+  const ttl = $('title');
+  if (ttl) new MutationObserver(() => { if (ttl.classList.contains('show')) showDailyBest(); }).observe(ttl, { attributes: true, attributeFilter: ['class'] });
   const res = $('result');
   if (res) new MutationObserver(() => {
     if (res.classList.contains('show') || isRankingOpen() || nameResolve) return;

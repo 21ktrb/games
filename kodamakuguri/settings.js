@@ -144,6 +144,15 @@ button.btn.sub.gl-back { display: block; margin: 0 0 18px; min-height: 40px; }  
 .pnl-row input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; margin-top: -10px; border-radius: 50%; background: #dff8ff; border: 2px solid var(--cyan); box-shadow: 0 0 8px rgba(127, 232, 255, 0.5); }
 .pnl-row input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: #dff8ff; border: 2px solid var(--cyan); }
 .pnl-row.dim input[type=range]::-webkit-slider-thumb { background: #7d8fae; border-color: #7d8fae; box-shadow: none; }
+/* 360×640 などやや低い縦画面：設定が1画面に収まるよう少し詰める（柏木・千早 QA3 L-7） */
+@media (max-height: 720px) and (min-height: 461px) {
+  .overlay.panel { --pt: max(14px, env(safe-area-inset-top, 0px)); }
+  .overlay.panel h2 { margin-bottom: 8px; }
+  .pnl-sec { padding: 8px 12px; margin-bottom: 8px; }
+  .pnl-head { margin-bottom: 4px; }
+  .pnl-row { min-height: 38px; }
+  button.tgl { min-height: 40px; padding-top: 6px; }
+}
 /* 横向きなど低い画面では詰める（千早 L-9） */
 @media (max-height: 460px) {
   .overlay.panel { --pt: 10px; }

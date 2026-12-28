@@ -577,7 +577,7 @@ let audioInited = false;
 function initAudio() {
   if (audioInited) return;
   audioInited = true; S('init');
-  $('tapStart').classList.add('hide');
+  $('tapStart').style.visibility = 'hidden';   // 場所は残す（display:none だと下のボタンが押している最中に上へずれて空振りする。千早 M-1）
   const t = $('titleText'); t.classList.add('lit'); setTimeout(() => t.classList.remove('lit'), 600);
 }
 window.addEventListener('pointerdown', () => initAudio(), true);
@@ -706,6 +706,13 @@ function toTitle() {
   refreshTitle(); showOverlay('title');
 }
 $('startBtn').onclick = () => startGame();
+// 「タップして始める／画面をクリックして始める」：タイトルの何もない所のタップで、音を有効にしていつもの潜行を始める（千早 M-2）
+// ボタンとその並び（難易度・今日の洞窟/ランキング・設定/用語）の上は除く（押し間違いで始まらないように）
+$('title').addEventListener('click', e => {
+  if (mode !== 'title' || !$('title').classList.contains('show')) return;
+  if (e.target.closest('button, a, input, select, textarea, label, .diff, .rk-open, .pnl-open')) return;
+  initAudio(); startGame();
+});
 // 潜行を始める口（タイトルの「今日の洞窟」ボタンなど、柏木の index.html から）：window.kodama.startRun({ mode: 'daily' | 'normal' })
 function startRun({ mode: m = 'normal' } = {}) {
   if (mode !== 'title' && mode !== 'result') return false;
@@ -713,7 +720,9 @@ function startRun({ mode: m = 'normal' } = {}) {
   startGame({ kodamaMode: true });
   return true;
 }
-window.kodama = Object.assign(window.kodama || {}, { startRun, todayKey, dailySeed, get lastSummary() { return lastSummary; } });
+window.kodama = Object.assign(window.kodama || {}, { startRun, todayKey, dailySeed });
+// lastSummary は getter のまま置く（Object.assign だと作った時点の null が写るだけになる）
+Object.defineProperty(window.kodama, 'lastSummary', { get: () => lastSummary, enumerable: true, configurable: true });
 $('diveBtn').onclick = e => { e.stopPropagation(); closeHowto(); };
 $('howto').addEventListener('pointerdown', e => { if (mode === 'howto' && e.target.id !== 'diveBtn') closeHowto(); });
 $('againBtn').onclick = () => { S('ui'); beginRun(); };
@@ -803,7 +812,7 @@ function endRun(surfaced) {
   const surfPts = Math.round(run.surface * (run.surfaceMult || 1));
   const deepExtra = Math.round(run.multExtra - (surfPts - run.surface));
   const rows = [
-    [`深さ　${run.depth}層`, SCORE_DEPTH * run.depth],
+    [`抜けた層　${run.depth}`, SCORE_DEPTH * run.depth],   // 「着いた層（第N層）」と食い違って見えないよう言い換え（目黒 軽微2。点は同じ）
     [`鳴り貝　${run.shells}個`, SCORE_SHELL * run.shells],
     ['静けさ', run.quiet],
     [`気づかれず　${run.unnoticedFloors}層`, run.unnoticed],
@@ -2792,8 +2801,15 @@ function drawHUD() {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left'; ctx.font = `600 16px ${FONT_MINCHO}`; ctx.fillStyle = '#ffffff';
   ctx.shadowColor = F.def.band === 'asase' ? COL.TRAIL : bandWall(F.def); ctx.shadowBlur = 8;
-  ctx.fillText((F.def.rest ? F.def.name : `第${F.def.num}層　${F.def.name}`), left, top + 6);
+  const hudName = F.def.rest ? F.def.name : `第${F.def.num}層　${F.def.name}`;
+  ctx.fillText(hudName, left, top + 6);
   ctx.shadowBlur = 0;
+  // 今日の洞窟：層の名前の右に小さく（千早 軽微 L-3）
+  if (run.mode === 'daily') {
+    const nw = ctx.measureText(hudName).width;
+    ctx.font = `400 11px ${FONT_GOTHIC}`; ctx.fillStyle = rgba(C.LANTERN, 0.8);
+    ctx.fillText('今日の洞窟', left + nw + 10, top + 7);
+  }
   const bw = Math.min(180, W * 0.36), by = top + 24;
   const r = Math.max(0, F.breath / F.breathMax);
   // 息：細い光の糸。端に小さな泡の粒。少ないときは橙でゆっくり明滅
@@ -2964,8 +2980,11 @@ function frame(t) {
 }
 requestAnimationFrame(frame);
 
-// 確認用（柏木の smoke.html などから）
-window.__kodama = {
+// 確認用（柏木の smoke.html などから）。?debug か localhost / 127.0.0.1 のときだけ出す（本番では出さない。千早 M-4）
+// 状態に触れる口（run・F・step など）を使ったら、その潜行は run.tainted（要約の debug:true）にする
+const DEV_HOST = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const TAINT_KEYS = new Set(['run', 'F', 'dbg', 'start', 'ping', 'debugKey', 'step', 'key']);
+if (DEBUG || DEV_HOST) window.__kodama = new Proxy({
   FLOORS, BANDS, floorDef, DIFFICULTY, get run() { return run; }, get F() { return F; }, get mode() { return mode; }, dbg,
   start: () => beginRun(), startRun, todayKey, dailySeed, get lastSummary() { return lastSummary; },
   // 同じ seed で層 n（1から）の洞窟・異変を作る（今日の洞窟の再現の確かめ用。run は触らない）
@@ -2989,4 +3008,4 @@ window.__kodama = {
     return mode;
   },
   key: (code, down) => window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code })),
-};
+}, { get(t, p) { if (run && TAINT_KEYS.has(p)) run.tainted = true; return Reflect.get(t, p); } });
