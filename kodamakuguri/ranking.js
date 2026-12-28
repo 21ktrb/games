@@ -35,6 +35,10 @@ const PERIODS = [
   { board: 'weekly', label: 'ウィークリー', short: '今週' },
   { board: 'all', label: '今まで', short: '今まで' },
 ];
+// 「今まで」の期（design8 4-2）。第一期は見るだけ。SEASON1_UNTIL は第一期の終わりの日（第二期を始めた公開の日。'YYYY-MM-DD'。公開のときに PMO が入れる。null なら日付を出さない）
+const SEASON1_UNTIL = '2026-12-28';
+// 釣鐘の印（20層を越えた記録。サーバーが bell:true を付ける）。金の釣鐘の小さな絵（文字ではなく絵なので、端末のフォントに左右されない）
+const BELL_SVG = '<svg class="rk-bell" viewBox="0 0 12 12" role="img" aria-label="釣鐘の印"><title>釣鐘の印（20層を越えた）</title><path d="M6 1.2c.5 0 .8.3.8.7v.4c1.6.4 2.6 1.8 2.6 3.6v2.3l1 1.1v.6H1.6v-.6l1-1.1V5.9c0-1.8 1-3.2 2.6-3.6v-.4c0-.4.3-.7.8-.7z" fill="currentColor"/><circle cx="6" cy="10.6" r="1" fill="currentColor"/></svg>';
 const RETRY_MS = 30500;   // 連投（30秒に1回）に当たったら、少し待って1回だけ送り直す
 // サーバーの error → 画面の言葉
 const NAME_ERR = {
@@ -125,6 +129,9 @@ table.rk td.n { word-break: break-all; font-family: var(--mincho); }
 table.rk td.d { width: 5.2em; text-align: right; color: var(--dim); font-size: 12px; white-space: nowrap; }
 table.rk td.s { width: 5em; text-align: right; }
 table.rk tr.top1 td.r, table.rk tr.top2 td.r, table.rk tr.top3 td.r { color: var(--gold); }
+table.rk td.n.bl { font-size: 12px; letter-spacing: -0.02em; }   /* 印の付いた長い名前（全角8字〜）は字を少し小さく：360 幅でも1行に（QA4 千早 L-6） */
+.rk-tail { white-space: nowrap; }   /* 名前の最後の1文字と印を離さない */
+.rk-bell { display: inline-block; width: 0.95em; height: 0.95em; vertical-align: -0.1em; margin-left: 4px; color: var(--gold); }
 table.rk tr.me td { background: rgba(255, 209, 102, 0.16); color: #ffffff; }
 table.rk tr.me td.n::after { content: '（あなた）'; display: inline-block; white-space: nowrap; font-family: var(--gothic); font-size: 11px; color: var(--gold); margin-left: 4px; }
 .rk-retry { display: block; margin: 10px auto 0; font: inherit; font-size: 14px; color: var(--cyan); background: transparent; border: 1px solid rgba(127, 232, 255, 0.4); border-radius: 6px; padding: 6px 16px; min-height: 40px; cursor: pointer; }
@@ -139,7 +146,9 @@ table.rk tr.me td.n::after { content: '（あなた）'; display: inline-block; 
 @media (max-height: 940px) { #result .stack .rkrow { margin: 7px auto; } }
 @media (max-height: 720px) { #result .stack .rkrow { margin: 4px auto; } }
 @media (max-height: 460px) { #result .stack .rkrow { margin: 4px; } #result .stack .rkrow.two button { flex-basis: 160px; } }
-@media (max-width: 380px) { .rk-tabs button { padding: 6px 6px; font-size: 13px; } .rk-tabs.per button { min-width: 76px; } table.rk { font-size: 13px; } table.rk td.d { width: 4.4em; } }
+@media (max-width: 380px) { .rk-tabs button { padding: 6px 6px; font-size: 13px; } .rk-tabs.per button { min-width: 76px; } table.rk { font-size: 13px; } table.rk td.d { width: 4.4em; }
+  /* 名前の欄を広げる（全角10字＋釣鐘の印が1行に収まるように。スクロールバーが出ても。QA4 千早 L-6） */
+  table.rk td { padding-left: 3px; padding-right: 3px; } table.rk td.r { width: 2.1em; padding-right: 5px; } table.rk td.s { width: 4.3em; } }
 `;
 
 const RANKING_HTML = `
@@ -322,7 +331,7 @@ function onPostClick() {
 
 // ---------- 一覧 ----------
 // 上に期間（デイリー・ウィークリー・今まで）、その下に難易度（凪・潮・嵐）
-let built = false, openFrom = null, curP = 0, curD = 1, dayKey = null, weekKey = null, reqNo = 0, focusMe = false;
+let built = false, openFrom = null, curP = 0, curD = 1, dayKey = null, weekKey = null, season = 2, reqNo = 0, focusMe = false;
 function build() {
   if (built) return;
   built = true;
@@ -354,7 +363,7 @@ export function openRanking(view, from) {
   const ov = from || document.querySelector('.overlay.show:not(.panel)')?.id || null;
   openFrom = ov; if (ov) $(ov)?.classList.remove('show');
   const today = jstDate();
-  dayKey = today; weekKey = weekStart(today);   // 毎回、今日・今週から
+  dayKey = today; weekKey = weekStart(today); season = 2;   // 毎回、今日・今週・第二期から
   focusMe = ov === 'result';   // 結果画面から：読み終えたら自分の行へ寄せる
   const p = Math.max(0, PERIODS.findIndex(x => x.board === (view && view.board)));
   const d = DIFFS.indexOf(view && DIFFS.includes(view.diff) ? view.diff : titleDiff());
@@ -377,7 +386,13 @@ function subLine(sub) {
   } else if (per === 'weekly') {
     sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・${md(weekKey)}〜${md(addDays(weekKey, 6))}${weekKey === thisWeek ? '（今週）' : ''}</span>`;
     sub.appendChild(weekKey === thisWeek ? btn('前の週を見る', () => { weekKey = addDays(thisWeek, -7); }) : btn('今週を見る', () => { weekKey = thisWeek; }));
-  } else sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・これまでの記録</span>`;
+  } else if (season === 2) {
+    sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・今まで（第二期）</span>`;
+    sub.appendChild(btn('第一期を見る', () => { season = 1; }));
+  } else {
+    sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・第一期${SEASON1_UNTIL ? '　〜' + md(SEASON1_UNTIL) : ''}（終わった期）</span>`;
+    sub.appendChild(btn('第二期を見る', () => { season = 2; }));
+  }
 }
 async function load() {
   const per = PERIODS[curP].board, diff = DIFFS[curD], no = ++reqNo;
@@ -387,6 +402,7 @@ async function load() {
   const q = { board: per, diff };
   if (per === 'daily') q.date = dayKey;
   if (per === 'weekly') q.week = weekKey;
+  if (per === 'all' && season === 1) q.season = 1;
   const { id } = readRank(); if (id) q.id = id;
   const r = await call('GET', q);
   if (no !== reqNo || !isRankingOpen()) return;
@@ -400,14 +416,26 @@ async function load() {
   renderList(body, r);
   if (wantMe) { const me = body.querySelector('tr.me'); if (me) me.scrollIntoView({ block: 'center' }); }
 }
-const rowHtml = x => `<tr class="${x.me ? 'me ' : ''}${x.rank <= 3 ? 'top' + x.rank : ''}"><td class="r">${x.rank}</td><td class="n">${esc(x.name)}</td>` +
+// 名前の欄。印があるときは、最後の1文字と印をくっつけて折り返さない。長い名前（見た目8字以上）は字を少し小さく
+function nameCell(x) {
+  const name = String(x.name ?? '');
+  if (!x.bell) return `<td class="n">${esc(name)}</td>`;
+  const ch = typeof Intl !== 'undefined' && Intl.Segmenter ? Array.from(new Intl.Segmenter('ja', { granularity: 'grapheme' }).segment(name), s => s.segment) : Array.from(name);   // 古いブラウザは1文字ずつ
+  const wide = ch.reduce((a, c) => a + (/^[A-Z]$/.test(c) ? 0.95 : /^[0-9]$/.test(c) ? 0.6 : /^[\x20-\x7e]$/.test(c) ? 0.55 : 1), 0);   // 半角は約半分の幅（大文字は全角とほぼ同じに見積もる：W×10 でも1行に）
+  const last = ch.pop() || '';
+  return `<td class="n${wide >= 8 ? ' bl' : ''}">${esc(ch.join(''))}<span class="rk-tail">${esc(last)}${BELL_SVG}</span></td>`;
+}
+const rowHtml = x => `<tr class="${x.me ? 'me ' : ''}${x.rank <= 3 ? 'top' + x.rank : ''}"><td class="r">${x.rank}</td>${nameCell(x)}` +
   `<td class="d">第${x.depth}層${x.surfaced ? '↑' : ''}</td><td class="s">${x.score}</td></tr>`;
 function renderList(body, r) {
   const top = Array.isArray(r.top) ? r.top : [];
-  if (!top.length) { body.innerHTML = `<div class="rk-empty">${PERIODS[curP].board === 'all' ? 'まだ記録がない。' : 'まだ誰も潜っていない。'}</div>`; return; }
+  if (!top.length) { body.innerHTML = `<div class="rk-empty">${PERIODS[curP].board === 'all' ? (season === 1 ? '第一期の記録はない。' : 'まだ記録がない。') : 'まだ誰も潜っていない。'}</div>`; return; }
   let html = `<table class="rk"><tbody>${top.map(rowHtml).join('')}</tbody></table>`;
   if (r.me && !top.some(x => x.me)) html += `<table class="rk rk-me"><tbody>${rowHtml({ ...r.me, me: true })}</tbody></table>`;
-  html += `<p class="pnl-note" style="text-align:right">${r.total}人　↑は水面へ帰った記録</p>`;
+  // 注は句ごとに折り返す（「記録」の1文字だけが次の行に回らないように）
+  const ph = s => `<span style="display:inline-block;white-space:nowrap;margin-left:1em">${s}</span>`;
+  const bellNote = [...top, r.me || {}].some(x => x.bell) ? ph(`${BELL_SVG}は20層を越えた記録`) : '';
+  html += `<p class="pnl-note" style="text-align:right">${ph(r.total + '人')}${ph('↑は水面へ帰った記録')}${bellNote}</p>`;
   body.innerHTML = html;
 }
 

@@ -1,10 +1,10 @@
 // main.js — ループ、入力、状態遷移（タイトル／潜行／結果）、描画
 // 色と文言は DESIGN.md、数値は TUNING.md の定数名のまま
-import { generateCave, generateRestCave, makeRng, ROCK, MOSS } from './cave.js';
+import { generateCave, generateRestCave, generateBellCave, makeRng, ROCK, MOSS } from './cave.js';
 import { castRays, EchoField, distanceField, groupEchoes } from './echo.js';
 import { Mimi, Utsuro, UTSURO, STATE_LABEL } from './creature.js';   // Utsuro：ウツロ（TUNING 15-4）
 import * as FX from './features.js';   // 割れ壁・泣き貝・遺り鈴・恵み（TUNING 12〜14章・15-5）
-import { BANDS, bandOf, floorDef as makeFloorDef, CHASE_SPEED_CAP } from './floors.js';   // 層帯と深さ n の層（TUNING 15-1・15-2）
+import { BANDS, bandOf, floorDef as makeFloorDef, CHASE_SPEED_CAP, BELL_DEPTH, KANEURA_FROM, UTSUSHIMI_FROM, KAERAZU_FROM } from './floors.js';   // 層帯と深さ n の層（TUNING 15-1・15-2）
 import * as AN from './anomalies.js';   // 異変（TUNING 15-6。柏木担当）
 import { settings, markSeen } from './settings.js';   // 設定（音量・ゆれ/点滅を弱める settings.calm）と用語画面の「出会った」記録（柏木担当）
 const { FEAT, FEAT_TEXT } = FX;
@@ -44,8 +44,9 @@ const WHISPER_MAX_STRENGTH = 0.35, WHISPER_STEP = 20, WHISPER_CAP = 100, BREATH_
 // ランクの境目は TUNING 15-8（深さの倍率込みの合計。潮での目安）。一言は DESIGN 7章が出るまで仮（無明だけ新しい）
 const RANKS = [[60000, '無明', '光のない所で、音だけを頼りに。'], [30000, '深海', '音もなく、底へ。'], [12000, '淵', '静かに、深く。'], [3000, '潮', '流れを読めてきた。'], [0, '波', 'まだ水面のさざめき。']];
 // 15-8 深さの倍率：その層で得た点に 1 + 0.1 ×（層 − 1）、上限 3.0
-const DEPTH_MULT_STEP = 0.1, DEPTH_MULT_MAX = 3.0;
-const depthMult = n => Math.min(DEPTH_MULT_MAX, 1 + DEPTH_MULT_STEP * (n - 1));
+// 第3便（design8 4-1）：22層から +0.05/層、上限 4.0（41層）
+const DEPTH_MULT_STEP = 0.1, DEPTH_MULT_MAX = 3.0, DEPTH_MULT_STEP2 = 0.05, DEPTH_MULT_MAX2 = 4.0;
+const depthMult = n => n <= 21 ? Math.min(DEPTH_MULT_MAX, 1 + DEPTH_MULT_STEP * (n - 1)) : Math.min(DEPTH_MULT_MAX2, DEPTH_MULT_MAX + DEPTH_MULT_STEP2 * (n - 21));
 // 10. 難易度
 const DIFFICULTY = {
   nagi: { name: '凪', creatureSpeed: 0.8, memory: 0.8, lostTime: 0.8, breath: 1.4, echoLife: 1.2, score: 0.8, desc: '凪：ミミナリはゆっくり。息は長く続く。' },
@@ -71,7 +72,22 @@ const SLUMBER_TIP = '小さな音なら、起きない。';   // 眠りの告知
 const UTSURO_CUE_R = 8;                            // ウツロの接近の画面の合図を出し始める距離（セル。目黒 中-1）
 const OVERLAY_GUARD = 0.45;                        // 浮上の確かめ・恵みの札：出てからこの秒数はボタンの click を無視（千早 M-4）
 const SURFACE_LANTERN_SCORE = 500;   // 浮上：残りの灯籠1つにつき（×深さの倍率）。program3 の案
-const restAfter = n => n === 3 || n === 6 || n === 9 || (n >= 14 && (n - 14) % 5 === 0);
+// 凪の間の位置（design8 0章）：3・6・9・14・19・20・24・29・34・39、そのあとは10層ごと（49・59・69…）
+const restAfter = n => [3, 6, 9, 14, 19, 20, 24, 29, 34, 39].includes(n) || (n >= 49 && (n - 49) % 10 === 0);
+// ---------- 第3便（design8）：大鐘の間 ----------
+const BELL_SCORE = 5000;                              // 大鐘を鳴らした（素点、×深さの倍率）
+const DEEP_FLOOR_SCORE = 500;                         // 還らず（40層から）の層を抜けた（素点、×深さの倍率）
+const BELL_STRIKE_R = 1.5, BELL_STRIKE_STR = 0.6;     // 鐘を打てる距離（セル）と鈴の強さ
+const BELL_CHASE_MULT = 1.1, BELL_ARRIVE_R = 3;       // 鳴った後の追う速さ、鐘に着いたとみなす距離
+const BELL_RES_LEN = 15, BELL_RES_EVERY = 2.5, BELL_RES_STR = 0.25, BELL_RES_HEAR = 10, BELL_RES_RING = 1.5;   // 鐘の残り音
+const BELL_WAVE_TIME = 1.2, BELL_GLOW_TIME = 4.0;    // 鐘の波が層全体へ広がる時間、壁が淡く見えている時間
+const BELL_GATE_ARROW = 2.0;   // 鐘を鳴らした直後、底門の方へ出す矢印の秒
+const BELL_TEXT = {
+  weak: 'もっと、強く。',
+  seen: '大鐘。そばで、強く鳴らせ。', far: '遠くの音では、鐘は鳴らない。', gate: '底門は、鐘が鳴るまで開かない。',
+  rung: '大鐘が鳴った', after: '体に、鐘の音が残っている。', end: '鐘の音が、体から抜けた。', mark: '釣鐘の印を、身に付けた。',
+  restPoem: '鐘の音が、上へ昇っていく。',
+};
 // 凪の間の定義（FLOORS と同じ形。色は青緑と灯籠の色＝DESIGN 7-8・design5。白石が BAND_LOOK.rest と合わせて仕上げる）
 const REST_DEF = { rest: true, band: 'rest', bgm: 'rest', name: '凪の間', num: '', place: '', creatures: 0, chaseSpeed: 0, echoLife: 6.0, breathMult: 1, bubbles: 1,
   wall: '#6fe0d0', particle: '#ffd8a0', edge: '#04141a', poem: '灯籠が、まだ温かい。', hint: 'ここでは、何も聞いていない。', hintTouch: 'ここでは、何も聞いていない。', anomaly: null, utsuro: 0 };
@@ -89,7 +105,7 @@ const STORE_KEY = 'kodamakuguri-v1';
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 // ---------- 潜行の要約（ランキング。program6・program8：今日の洞窟はなくした） ----------
-const GAME_VERSION = 'kodamakuguri-2026.12.28b';   // 要約の version。層の作り方・点の式・恵みや異変の数値・送る形を変えたら必ず上げる（PMO 決定。worker の version.js と同じ値）
+const GAME_VERSION = 'kodamakuguri-2027.01a';   // 要約の version。層の作り方・点の式・恵みや異変の数値・送る形を変えたら必ず上げる（PMO 決定。worker の version.js と同じ値）
 let isTouch = matchMedia('(pointer: coarse)').matches;
 if (isTouch) document.body.classList.add('touch');
 const N_RAYS = isTouch ? RAY_COUNT_LOW : RAY_COUNT;
@@ -152,7 +168,8 @@ function newRun() {
     quiet: 0, unnoticed: 0, unnoticedFloors: 0, whisper: 0, whisperCombo: 0, breathBonus: 0, floorLog: [], cleared: false,
     boons: [], relics: 0, hints: {},   // boons：持っている恵み（TUNING 14-2・15-5。重ねがけは同じ id が2つ）、relics：持ち帰った遺り鈴、hints：初めて見たときのヒント（1回の潜行で各1回）
     multExtra: 0, anomalies: 0, filler: 0, lastAnomaly: null, band: 'asase',   // multExtra：深さの倍率などで増えた点（15-8）、anomalies：異変のある層を抜けた数、filler：息の泡の点
-    lamp: 0, surface: 0, rests: 0, voiceLost: 0 };   // 凪の間（15-7）：lamp 古い灯籠の点（灯籠が足りていたとき）、surface 浮上の点、rests 通った凪の間の数、voiceLost 声を喰われた回数
+    lamp: 0, surface: 0, rests: 0, voiceLost: 0,
+    bellPts: 0, bellMark: false, deepPts: 0 };   // 第3便：bellPts 大鐘の素点、bellMark 釣鐘の印（20層の底門を抜けた）、deepPts 還らずの層の素点   // 凪の間（15-7）：lamp 古い灯籠の点（灯籠が足りていたとき）、surface 浮上の点、rests 通った凪の間の数、voiceLost 声を喰われた回数
   let start = 0;
   if (DEBUG && params.has('floor')) start = Math.max(0, Math.min(DEPTH_MAX_DEBUG - 1, (parseInt(params.get('floor'), 10) || 1) - 1));
   if (start >= 1) run.stones = STONE_START;
@@ -178,9 +195,9 @@ function closeSeg() {
 // 潜行の要約（ランキングへ送る材料。サーバーが時間と深さ・点の和を確かめる）
 function makeRunSummary(surfaced, total) {
   const s = { mode: run.mode, diff: run.diff, seed: run.seed, score: total, depth: run.depth, surfaced: !!surfaced,
-    lanternsLeft: run.lanterns, durationSec: +(now - run.startNow).toFixed(2),
+    lanternsLeft: run.lanterns, durationSec: +((run.endNow ?? now) - run.startNow).toFixed(2),
     floors: run.segs.map(r => ({ ...r })), boons: run.boons.slice(), anomalies: run.floorLog.filter(f => f.anomaly).map(f => f.anomaly),
-    version: GAME_VERSION };
+    version: GAME_VERSION, bell: !!run.bellMark };   // bell：20層の底門を抜けた（釣鐘の印）
   if (run.tainted) s.debug = true;
   return s;
 }
@@ -192,17 +209,19 @@ function emitRunEnd(summary) {
 }
 
 function buildFloor(idx) {
+  run.prevF = null;   // 凪の間で残しておいた前の層は、もう要らない
   // 層の定義：floorDef（15-2）→ 異変（15-6。4層から、seed で決める）
   const seed = (run.seed + idx * 1013) >>> 0;
   const base = floorDef(idx + 1);
-  let anomId = AN.pickAnomaly(idx + 1, base.band, seed, run.lastAnomaly);
+  let anomId = idx + 1 >= KANEURA_FROM ? pickDeepAnomaly(idx + 1, base, seed, run.lastAnomaly) : AN.pickAnomaly(idx + 1, base.band, seed, run.lastAnomaly);
   // デバッグ：?debug&anom=slumber などで異変を強制（4層から。ready でないものも試せる）
-  if (DEBUG && params.has('anom') && idx + 1 >= 4) anomId = AN.ANOMALIES[params.get('anom')] ? params.get('anom') : null;
-  const def = anomDefaults(AN.applyAnomaly(base, anomId));
+  if (DEBUG && params.has('anom') && idx + 1 >= 4) anomId = anomInfo(params.get('anom')) ? params.get('anom') : null;
+  if (base.bell) anomId = null;   // 大鐘の間は決まった形の層（異変なし）
+  const def = applyDeepAnomaly(anomDefaults(AN.applyAnomaly(base, DEEP_ANOM[anomId] ? null : anomId)), anomId);
   run.lastAnomaly = def.anomaly; run.band = def.band;
   if (def.anomaly) markSeen('anomaly', def.anomaly);   // 用語画面の「異変」
   if (def.stoneGift) def.stonePickups = (def.stonePickups || 0) + def.stoneGift;
-  const cave = generateCave(seed, def);
+  const cave = def.bell ? generateBellCave(seed, def) : generateCave(seed, def);
   const rng = makeRng(seed ^ 0x5eed);
   if (idx >= 1) run.stones = Math.max(run.stones, idx === 1 ? STONE_START : 0);
   later.length = 0;
@@ -246,6 +265,8 @@ function buildFloor(idx) {
   FX.initFloorFeatures(F, cave);
   spawnUtsuros(def, cave, rng, bm);
   if (F.slumber) F.mimis.forEach(m => m.sleep());
+  if (def.bell) initBellFloor(cave, ccfg);   // 大鐘の間（design8 1章）
+  initDeepFloor(def, cave, ccfg);             // 鐘裏・写し身・還らずの仕掛けと敵（無い層では何もしない）
   if (def.afterglowLen) {
     // 先人の灯：入口→底門の最短の道の前半に沿った壁を、最初から残響の最後の段階で光らせる（消えない）。セル番号は柏木の afterglowCells
     F.glow = new Uint8Array(cave.w * cave.h);
@@ -292,6 +313,9 @@ function buildRest(nextIdx) {
   later.length = 0;
   const d = D(), bm = FX.boonMods(run.boons);
   const def = { ...REST_DEF, depth: nextIdx, floorIdx: nextIdx - 1 };
+  if (nextIdx === BELL_DEPTH) def.poem = BELL_TEXT.restPoem;   // 20層の後の凪の間（この回だけ）
+  const cold = nextIdx >= KAERAZU_FROM;   // 還らず（40層から）の凪の間は冷えている（design8 2-3）
+  if (cold) Object.assign(def, { poem: DEEP_TEXT.coldPoem, hint: DEEP_TEXT.coldHint, hintTouch: DEEP_TEXT.coldHint, cold: true });
   AMBIENT_RADIUS = AMBIENT_RADIUS_BASE;
   CREATURE_REVEAL_TIME = CREATURE_REVEAL_BASE * bm.revealMult;
   run.rests++;
@@ -303,7 +327,7 @@ function buildRest(nextIdx) {
     p: { x: cave.start.x, y: cave.start.y, vx: 0, vy: 0, face: 0 },
     shells: [], bubbles: cave.bubbles.map(b => ({ ...b, flashAt: -1e9, usedAt: -1e9, seen: false })), picks: [],
     gate: { ...cave.gate, open: true, flashAt: -1e9, seen: true },
-    surface: { ...cave.surface, flashAt: -1e9 }, lamp: { ...cave.lamp, got: false, flashAt: -1e9 },
+    surface: { ...cave.surface, flashAt: -1e9 }, lamp: { ...cave.lamp, got: false, flashAt: -1e9, warmAt: cold ? now + COLD_REST_WAIT : 0 },
     mimis: [], flying: [], rings: [],
     checkpoint: { x: cave.start.x, y: cave.start.y },
     breath: breathMax, breathWarned: false, loudSum: 0, chased: false, got: 3,
@@ -319,6 +343,9 @@ function buildRest(nextIdx) {
   FX.initFloorFeatures(F, cave);
   S('setLayers', 0); S('creature', 0, false);
   S('biome', 'rest');   // 凪の間の BGM（sound4.md。層に数えない）
+  if (cold) markSeen('term', 'hietanagi');
+  // 恵み「帰り道の灯」：取ってから最初の凪の間だけ効く（PMO 決定。目黒 中3）
+  F.homeLight = F.bm.homeLantern > 0 && !run.homeSpent;
   later.push({ t: now + 0.8, fn: () => doPing(F.p.x, F.p.y, AUTO_PING_STRENGTH, 'auto') });
 }
 
@@ -394,7 +421,7 @@ function doPing(x, y, str, source, opts = {}) {
   for (const m of F.mimis) {
     const i = ci(m.x, m.y);
     const hd = hf[i];
-    if (source !== 'auto' && hd <= hr) {
+    if (source !== 'auto' && hd <= hr && !(source === 'player' && yoinMask())) {   // 余韻の2秒に鳴らした鈴は聞かれない（design8 2-1）
       later.push({ t: now + hd / WAVE_SPEED, fn: () => {
         const evt = source === 'stone' ? { x, y, strength: str, memMult: F.bm.stoneMemory, lostMult: F.bm.stoneLost } : { x, y, strength: str };   // 恵み「響く石」
         // 異変「眠り」：眠っている間は弱い音を聞かない。強さ slumberWake 以上が誰か1体に聞こえたら全員が起きてその音へ（15-6）
@@ -447,6 +474,10 @@ function doPing(x, y, str, source, opts = {}) {
     const d = cast.cellDist[ci(o.x, o.y)];
     if (d < Infinity) later.push({ t: now + d / WAVE_SPEED, fn: () => { o.flashAt = now; o.seen = true; } });
   };
+  if (F.bell) bellHeard(x, y, str, source, hf, hr, cast);   // 大鐘の間（design8 1-3）
+  if (F.deep) deepHeard(x, y, str, source, hf, hr, cast);   // 鐘裏・写し身・還らず（design8 2章）
+  // 本物の気泡は、照らされると小さく泡の音がする（徒泡はしない。design8 2-2・目黒 中2。音の口は鈴森さん）
+  for (const b of F.bubbles) { const d = cast.cellDist[ci(b.x, b.y)]; if (d < Infinity && source !== 'auto') S('bubbleLit', Math.max(-1, Math.min(1, (b.x - F.p.x) / 12)), d / WAVE_SPEED); }
   F.bubbles.forEach(lightAt);
   F.crystals.forEach(lightAt);
   F.picks.forEach(p => { if (!p.got) lightAt(p); });
@@ -587,6 +618,7 @@ function inStickZone(x, y) { return x < W * 0.5 && y > H * 0.42; }
 window.addEventListener('keydown', e => {
   initAudio();
   if (mode === 'howto') { e.preventDefault(); closeHowto(); return; }
+  if (mode === 'play' && F && F.finale > 0.5) { e.preventDefault(); F.finale = 0.5; return; }   // 一枚の絵を飛ばす（暗くなって結果へ）
   if (mode === 'surface') {   // 浮上の確かめ：Enter／1 で浮上、Esc／2 でやめる
     e.preventDefault();
     if (e.code === 'Enter' || e.code === 'Digit1' || e.code === 'Numpad1') surfaceRun();
@@ -612,6 +644,7 @@ function screenToWorld(sx, sy) { return { x: cam.x + (sx - W / 2) / SC, y: cam.y
 canvas.addEventListener('pointerdown', e => {
   if (mode !== 'play') return;
   e.preventDefault();
+  if (F && F.finale > 0.5) { F.finale = 0.5; return; }   // 一枚の絵を飛ばす
   if (e.pointerType === 'touch') {
     if (!isTouch) { isTouch = true; document.body.classList.add('touch'); }
     const b = bellButton();
@@ -658,7 +691,10 @@ function releaseCharge() {
   if (canAct()) doPing(F.p.x, F.p.y, str, 'player');
 }
 // 眠りの層で、まだ誰も起きていず、溜めが起こす強さ（slumberWake）を越えている
-function slumberLoud() { return !!(F && F.slumber && !F.slumber.awake && F.charging && chargeStr() >= F.slumber.wake); }
+function slumberLoud() { return !!(F && F.slumber && !F.slumber.awake && F.charging && chargeStr() >= F.slumber.wake) && !bellNear(); }   // 鐘のそばでは「起こす」を出さない（千早 M-1）
+// 大鐘の間：鐘のそば（まだ鳴らしていない）／そばで溜めが打てる強さに届いた（描画は輪を金色に。千早 M-1）
+function bellNear() { return !!(F && F.bell && !F.bell.rung && Math.hypot(F.p.x - F.bell.x, F.p.y - F.bell.y) <= BELL_STRIKE_R); }
+function bellReady() { return bellNear() && F.charging && chargeStr() >= BELL_STRIKE_STR; }
 function chargeRingCol(t) { return slumberLoud() ? C.CREATURE : C.SHELL_NEAR; }
 function chargeStr() { return Math.max(PING_MIN_STRENGTH, Math.min(1, F.chargeT / PING_CHARGE_MAX)); }
 
@@ -738,7 +774,7 @@ refreshTitle();
 
 function rawScore() {
   return SCORE_DEPTH * run.depth + SCORE_SHELL * run.shells + run.quiet + run.unnoticed + run.whisper + run.breathBonus + FEAT.RELIC_SCORE * run.relics
-    + AN.ANOMALY_BONUS * run.anomalies + run.filler + run.lamp + run.surface + Math.round(run.multExtra);
+    + AN.ANOMALY_BONUS * run.anomalies + run.filler + run.lamp + run.surface + run.bellPts + run.deepPts + Math.round(run.multExtra);
 }
 function totalScore() { return Math.round(rawScore() * DIFFICULTY[run.diff].score); }
 
@@ -769,7 +805,7 @@ function endRun(surfaced) {
   mode = 'result'; document.body.classList.remove('playing');
   silence();
   S(surfaced ? 'clear' : 'gameOver');
-  closeSeg();   // 要約：最後の層（または凪の間。浮上の点はここ）
+  if (!run.segClosed) closeSeg();   // 要約：最後の層（または凪の間。浮上の点はここ。一枚の絵を見せたときは surfaceRun で閉じた）
   const total = totalScore();
   const [, rank, word] = rankOf(total);
   const reached = F.idx + 1;   // 到達した層（灯籠が尽きた層。凪の間なら、その前に抜けた層）
@@ -779,7 +815,7 @@ function endRun(surfaced) {
   $('resTitle').textContent = surfaced ? '水面へ、帰ってきた' : `${band.name}で、潜行を終えた`;   // 文：星野 design6
   $('resLine').textContent = `第${rdef.num}層　${rdef.name}${band.id === 'asase' ? '（' + band.name + '）' : ''}${surfaced ? 'から戻った。' : 'まで潜った。'}`;
   $('resRank').textContent = rank;
-  $('resRankWord').textContent = word;
+  $('resRankWord').textContent = reached > 60 ? DEEP_TEXT.deepRank : word;   // 60層より下で終えたとき（design8 3-1）
   const dd = DIFFICULTY[run.diff];
   const surfPts = Math.round(run.surface * (run.surfaceMult || 1));
   const deepExtra = Math.round(run.multExtra - (surfPts - run.surface));
@@ -794,6 +830,10 @@ function endRun(surfaced) {
     ...(run.anomalies ? [[`異変　${run.anomalies}層`, AN.ANOMALY_BONUS * run.anomalies]] : []),
     ...(run.filler ? [['息の泡', run.filler]] : []),
     ...(run.lamp ? [['古い灯籠', run.lamp]] : []),
+    ...(run.bellPts ? [['大鐘　鳴らした', run.bellPts]] : []),
+    ...(run.deepPts ? [[`還らず　${run.deepPts / DEEP_FLOOR_SCORE}層`, run.deepPts]] : []),
+    // art11（千早 L-5）：点の欄が空に見えないよう、HUD と同じ金の釣鐘の小さな絵を置く
+    ...(run.bellMark ? [['釣鐘の印', '<svg viewBox="0 0 12 12" width="14" height="14" role="img" aria-label="釣鐘の印" style="vertical-align:-2px;color:#c9a46a"><path d="M6 1.2c.5 0 .8.3.8.7v.4c1.6.4 2.6 1.8 2.6 3.6v2.3l1 1.1v.6H1.6v-.6l1-1.1V5.9c0-1.8 1-3.2 2.6-3.6v-.4c0-.4.3-.7.8-.7z" fill="currentColor"/><circle cx="6" cy="10.6" r="1" fill="currentColor"/></svg>']] : []),
     // 浮上は倍率込みの数で出す（確かめ画面の点とそろえる。目黒 軽微4）。その分は「深さの倍率」の行から除く
     ...(run.surface ? [[`浮上　灯籠${Math.round(run.surface / SURFACE_LANTERN_SCORE)}つ ×${(run.surfaceMult || 1).toFixed(1)}`, surfPts]] : []),
     ...(deepExtra >= 1 ? [['深さの倍率', '+' + deepExtra]] : []),
@@ -803,7 +843,8 @@ function endRun(surfaced) {
   $('resTable').innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('') +
     `<tr class="total"><td>合計</td><td>${total}</td></tr>`;
   // 浮上で終えたとき：一行の下に「鐘の音は、まだ下から聞こえる。」（DESIGN 7-11 #17）
-  if (surfaced) $('resLine').insertAdjacentHTML('beforeend', '<br><span style="font-size:0.85em;opacity:0.7">鐘の音は、まだ下から聞こえる。</span>');
+  // 釣鐘の印を持って浮上したときは「鐘は、まだ呼んでいる。」（星野 design9 案1）
+  if (surfaced) $('resLine').insertAdjacentHTML('beforeend', `<br><span style="font-size:0.85em;opacity:0.7">${run.bellMark ? '鐘は、まだ呼んでいる。' : '鐘の音は、まだ下から聞こえる。'}</span>`);
   const st = loadStore();
   // 最深記録と点の自己ベストは行を分ける（目黒 軽微5）
   const bestLines = [rec.newDepth ? `最深記録更新　第${reached}層` : `最深記録　第${(st.bestDepth || {})[run.diff] || reached}層`];
@@ -836,6 +877,9 @@ function completeFloor() {
   addMultExtra(SCORE_DEPTH + quiet + unnoticed + bb + (relicHome ? FEAT.RELIC_SCORE : 0) + anom);
   run.floorLog[run.floorLog.length - 1].relic = relicHome;
   run.floorLog[run.floorLog.length - 1].mult = +floorMult().toFixed(2);
+  // 第3便：20層の底門を抜けたら釣鐘の印。40層から（還らず）は層を抜けるごとに素点 +500（design8 1-5・4-1）
+  if (F.def.bell && !run.bellMark) { run.bellMark = true; markSeen('term', 'tsurigane'); later.push({ t: now + 0.3, fn: () => msg(BELL_TEXT.mark, 2.4, COL.LANTERN) }); }
+  if (F.idx + 1 >= KAERAZU_FROM) { run.deepPts += DEEP_FLOOR_SCORE; addMultExtra(DEEP_FLOOR_SCORE); }
   closeSeg();   // 要約：この層の所要秒と点（遺り鈴の恵み「息の泡」の点は次の区切りに入る）
   // 潜行に終わりは無い（15-8）。底門を抜けると、次の層へ続く
   F.ending = 0.9;
@@ -843,12 +887,14 @@ function completeFloor() {
   const toRest = restAfter(F.idx + 1);
   if (!toRest) S('descend', F.idx + 1);   // 0始まりの次の層の番号（audio.js の約束）。凪の間へは biome('rest')
   if (relicHome) later.push({ t: now + 0.5, fn: () => openBoon() });
-  later.push({ t: now + 0.9, fn: () => { if (toRest) buildRest(F.idx + 1); else { buildFloor(F.idx + 1); F.fromDescend = true; } } });
+  // 凪の間へ入るときは、この層（通った道・見た壁）を残しておく：そこで浮上したら、この層の全体像を見せる（一枚の絵）
+  later.push({ t: now + 0.9, fn: () => { if (toRest) { run.prevF = F; buildRest(F.idx + 1); } else { buildFloor(F.idx + 1); F.fromDescend = true; } } });
 }
 
 // 凪の間の底門（さらに潜る）：恵みを3つから選び（遺り鈴が無くても）、次の層へ（15-7）
 function completeRest() {
   F.charging = false; S('charge', 0);
+  if (F.homeLight) run.homeSpent = true;   // 帰り道の灯：浮上せずに潜ったら、もう効かない
   closeSeg();   // 要約：凪の間（古い灯籠の点など）
   F.ending = 0.9;
   const next = F.nextIdx;
@@ -860,8 +906,8 @@ function completeRest() {
 // 凪の間の「浮上の口」に触れた：確かめの画面（灯籠を抱えて浮上するか、点のために潜るか）
 function openSurface() {
   if (mode !== 'play') return;
-  const pts = Math.round(SURFACE_LANTERN_SCORE * run.lanterns * floorMult());   // 結果の内訳と同じ倍率（floorMult）で
-  $('surfNote').innerHTML = `灯籠${run.lanterns}つを抱えて帰る。　+${pts}点<br>潜行は、ここで終わる。`;
+  const pts = Math.round(SURFACE_LANTERN_SCORE * (run.lanterns + (F.homeLight ? FEAT.BOON_HOME_LANTERN : 0)) * floorMult());   // 結果の内訳と同じ倍率（floorMult）で
+  $('surfNote').innerHTML = `灯籠${run.lanterns}つを抱えて帰る。${F.homeLight ? '（帰り道の灯で、もう一つ）' : ''}　+${pts}点<br>潜行は、ここで終わる。`;
   mode = 'surface'; silence(); resetPointers();
   F.charging = false; F.preview = null;
   floaters.length = 0;   // 確かめ画面の後ろに、できごとの文字を残さない
@@ -877,13 +923,22 @@ function closeSurface() {
   F.p.y += 2.0; F.p.vx = F.p.vy = 0; F.surfaceCool = now + 1.0;
 }
 function surfaceRun() {
-  run.surface = SURFACE_LANTERN_SCORE * run.lanterns;
+  run.surface = SURFACE_LANTERN_SCORE * (run.lanterns + (F.homeLight ? FEAT.BOON_HOME_LANTERN : 0));   // 恵み「帰り道の灯」：次の凪の間だけ、灯籠を1つ多く数える
   run.surfaceMult = floorMult();
   addMultExtra(run.surface);   // ×深さの倍率（15-8 と同じ入れ方）
   showOverlay(null);
   mode = 'play';
-  endRun(true);
+  // 一枚の絵：凪の間の直前の層の全体像（通った道・見た壁が層の色で光る）を3秒見せてから結果へ。
+  // 要約の区切りと時間はここで閉じる（絵の3秒は数えない）。タップ／キーで飛ばせる。灯籠が尽きたときは出さない
+  const pv = run.prevF;
+  if (!pv) { endRun(true); return; }
+  closeSeg(); run.segClosed = true; run.endNow = now;
+  silence(); resetPointers(); floaters.length = 0; later.length = 0;
+  F = pv; run.prevF = null;
+  Object.assign(F, { finale: FINALE_TIME, ending: 0, dying: 0, intro: 0, charging: false, preview: null, fhint: null, fhintQ: [] });
+  cam.x = F.p.x; cam.y = F.p.y;
 }
+const FINALE_TIME = 3;   // 一枚の絵の長さ（秒。draw の引き方はこの値を前提にしている）
 
 // 持てる鳴り石の数（恵み「石の袋」で +2）
 function stoneMax() { return STONE_MAX + FX.boonMods(run.boons).stoneMaxAdd; }
@@ -946,7 +1001,9 @@ function loseLantern(reason) {
     else if (m.caughtNow) m.forget();
     m.caughtNow = false;
   }
-  if (F.slumber && !F.slumber.awake) F.mimis.forEach(m => m.sleep());   // 眠りの層でまだ誰も起きていなければ、眠ったまま
+  if (F.slumber && !F.slumber.awake) F.mimis.forEach(m => { if (!F.bell || m.sleeper) m.sleep(); });   // 眠りの層でまだ誰も起きていなければ、眠ったまま（大鐘の間は眠る4体だけ）
+  deepRespawn();
+  if (F.bellRes) F.bellRes.left = 0;   // 大鐘の間：灯籠を失ったら残り音は止まる（底門は開いたまま。design8 1-4）
 }
 
 // ウツロに触れた：「声を喰われる」（15-4）。灯籠は奪わない。鈴が UTSURO_VOICE_LOSS 秒鳴らせず、息 −UTSURO_BREATH_DRAIN 秒
@@ -961,6 +1018,529 @@ function voiceEaten(u) {
   msg('声を、喰われた。', 2.0, '#c9b8d8');   // DESIGN 7-5（4-5 と同じ場所）。色は白石が仕上げる
 }
 
+// ---------- 第3便（design8）：大鐘の間と、その下の層 ----------
+// 帯ごとの異変（anomalies.js の表に無いもの。名前・告知は anomInfo で一緒に引く）
+const DEEP_ANOM = {
+  stillbell: { name: '止んだ鐘', line: '鐘が、鳴らない。', band: 'kaneura', from: 22 },
+  second: { name: '二人目', line: '後ろに、もう一人いる。', band: 'utsushimi', from: 31 },
+  straygate: { name: '迷い門', line: '底門が、落ち着かない。', band: 'kaerazu', from: 41 },
+};
+const DEEP_ANOM_SHARE = 0.3;    // 21層から：異変の出る層のうち、帯の異変になる割合（初期値）
+const MAYOIMON_EVERY = 40;      // 迷い門：開いた底門が移る間隔（秒）
+function anomInfo(id) { return id ? (AN.ANOMALIES[id] || DEEP_ANOM[id] || null) : null; }
+// 21層から：出るかどうかと無明の異変は anomalies.js（無明の確率）、そのうち DEEP_ANOM_SHARE を帯の異変に（seed で決まる）
+function pickDeepAnomaly(n, base, seed, prev) {
+  const id = AN.pickAnomaly(n, 'mumyo', seed, prev);
+  if (!id) return null;
+  const r = makeRng((seed ^ 0xdee9 ^ Math.imul(n, 0x27d4eb2d)) >>> 0); r(); r();
+  const own = Object.keys(DEEP_ANOM).find(k => DEEP_ANOM[k].band === base.band && n >= DEEP_ANOM[k].from);
+  return own && own !== prev && r() < DEEP_ANOM_SHARE ? own : id;
+}
+function applyDeepAnomaly(def, id) {
+  if (!DEEP_ANOM[id]) return def;
+  const d = { ...def, anomaly: id };
+  if (id === 'stillbell') d.yoin = 0;             // 余韻が来ない（鐘守も動かない）
+  if (id === 'second') d.nisugata2 = true;      // 似姿がもう1体（10秒前をなぞる）
+  if (id === 'straygate') d.mayoimon = MAYOIMON_EVERY;
+  return d;
+}
+// 層じゅうの壁を、(cx,cy) から waveTime 秒で広がる波のように一度だけ照らす（残響の仕組みをそのまま使う。点滅ではない）
+function lightAllWalls(cx, cy, waveTime, str) {
+  const { w, h, grid } = F.cave, ec = F.echo, maxR = Math.hypot(w, h);
+  for (let i = 0; i < w * h; i++) {
+    if (grid[i] !== ROCK) continue;
+    const x = i % w, y = (i / w) | 0;
+    if (!((x > 0 && grid[i - 1] !== ROCK) || (x < w - 1 && grid[i + 1] !== ROCK) || (y > 0 && grid[i - w] !== ROCK) || (y < h - 1 && grid[i + w] !== ROCK))) continue;
+    const t = now + Math.hypot(x + 0.5 - cx, y + 0.5 - cy) / maxR * waveTime;
+    if (ec.litAt[i] < t) { ec.litAt[i] = t; ec.litStr[i] = str; ec.litB[i] = 0; }
+  }
+}
+
+// ---- 大鐘の間（1章） ----
+function initBellFloor(cave, ccfg) {
+  F.bell = { x: cave.bell.x, y: cave.bell.y, rung: false, rungAt: -1e9, flashAt: -1e9, seen: false, farHinted: false, gateHinted: false };
+  F.bellCfg = { ...ccfg, CHASE_SPEED: Math.min(CHASE_SPEED_CAP, ccfg.CHASE_SPEED * BELL_CHASE_MULT) };   // 上限 4.0 は変えない
+  F.bellRes = null;
+  // 眠る4体は異変「眠り」と同じ（強さ0.5以上が誰かに届けば、眠っている皆が起きる）。起きている2体はふつうに聞く
+  F.slumber = { wake: 0.5, awake: false };
+  for (const k of cave.sleepers || []) { const m = F.mimis[k]; if (m) { m.sleeper = true; m.sleep(); } }
+}
+// doPing から：鐘を照らした／遠くの音が届いた／そばで強く打った
+function bellHeard(x, y, str, source, hf, hr, cast) {
+  const b = F.bell;
+  if (!b) return;
+  const i = Math.floor(b.y) * F.cave.w + Math.floor(b.x);
+  const vd = cast.cellDist[i];
+  if (vd < Infinity) later.push({ t: now + vd / WAVE_SPEED, fn: () => { b.flashAt = now; if (!b.seen) { b.seen = true; featHint('bell', BELL_TEXT.seen); } markSeen('term', 'oogane'); } });
+  if (b.rung || source === 'auto') return;
+  if (source === 'player' && Math.hypot(x - b.x, y - b.y) <= BELL_STRIKE_R) {
+    if (str >= BELL_STRIKE_STR) { ringBell(); return; }
+    msg(BELL_TEXT.weak, 2.0); return;   // そばでも弱いと鳴らない：理由を一言（千早 M-1）
+  }
+  if (hf[i] <= hr) {
+    S('bellHum', Math.max(0, 1 - hf[i] / Math.max(1, hr)));
+    if (!b.farHinted && Math.hypot(x - b.x, y - b.y) > BELL_STRIKE_R) { b.farHinted = true; later.push({ t: now + hf[i] / WAVE_SPEED, fn: () => msg(BELL_TEXT.far, 2.4) }); }
+  }
+}
+function ringBell() {
+  const b = F.bell;
+  b.rung = true; b.rungAt = now; b.flashAt = now; b.seen = true;
+  run.bellPts += BELL_SCORE; addMultExtra(BELL_SCORE);
+  S('greatBell');
+  clearHint('bell');
+  // 鐘の波：層全体へ BELL_WAVE_TIME 秒で広がる輪と、壁を一度だけ淡く照らす光（calm では明るさ ×0.6）
+  const maxR = Math.hypot(F.cave.w, F.cave.h), k = settings.calm ? 0.6 : 1;
+  F.rings.push({ x: b.x, y: b.y, t0: now, col: FCOL.RELIC, speed: maxR / BELL_WAVE_TIME, max: maxR, a: 0.5 * k });
+  lightAllWalls(b.x, b.y, BELL_WAVE_TIME, 0.6 * k);
+  // 底門が開く（層の端。開いた光と音が届く）
+  F.gate.open = true; F.gate.seen = true;
+  later.push({ t: now + BELL_WAVE_TIME, fn: () => { S('gateOpen'); F.rings.push({ x: F.gate.x, y: F.gate.y, t0: now, col: C.SHELL, speed: 30, max: 90, a: 0.5 * k }); } });
+  // 全員が起きて鐘へ（追う速さ ×1.1。着くまで覚えている）
+  if (F.slumber) F.slumber.awake = true;
+  for (const m of F.mimis) { m.cfg = F.bellCfg; m.forget(); m.hear({ x: b.x, y: b.y, strength: 1 }); m.memory = 60; m.atBell = false; m.flashAt = now; }
+  F.chased = true;
+  F.bellRes = { next: now + BELL_RES_EVERY, left: Math.round(BELL_RES_LEN / BELL_RES_EVERY) };
+  markSeen('term', 'nokorioto');
+  msg(BELL_TEXT.rung, 2.2, COL.LANTERN);
+  addArrow(F.gate.x, F.gate.y, C.HINT_ARROW, BELL_GATE_ARROW);   // 底門の向き（画面の外でも分かるように。千早 M-2）
+  later.push({ t: now + 1.8, fn: () => msg(BELL_TEXT.after, 2.6) });
+}
+// 毎フレーム：閉じた底門のひとこと、鐘に着いたミミナリ、残り音（2.5秒ごと。苔の上では漏れない。Shift は効かない）
+function updateBell() {
+  const b = F.bell, p = F.p;
+  if (!b.rung) {
+    if (!b.gateHinted && Math.hypot(F.gate.x - p.x, F.gate.y - p.y) < 4) { b.gateHinted = true; msg(BELL_TEXT.gate, 2.6); }
+    return;
+  }
+  for (const m of F.mimis) if (!m.atBell && Math.hypot(m.x - b.x, m.y - b.y) < BELL_ARRIVE_R) m.atBell = true;
+  const R = F.bellRes;
+  if (!R || R.left <= 0 || now < R.next) return;
+  R.left--; R.next += BELL_RES_EVERY;
+  if (inMoss(p.x, p.y)) {
+    F.rings.push({ x: p.x, y: p.y, t0: now, col: FCOL.RELIC, speed: 0.8, max: 0.7, a: 0.3 });   // 苔に吸われる（外へ漏れない）
+  } else {
+    S('bellResidue', false);
+    F.rings.push({ x: p.x, y: p.y, t0: now, col: FCOL.RELIC, speed: 2.4, max: BELL_RES_RING * 1.6, a: 0.55 });
+    const hf = distanceField(F.cave, p.x, p.y, { maxDist: BELL_RES_HEAR, mossBlocks: true });
+    // 鐘に着いたものは、残り音をたどる（距離に関係なく）。まだ着いていないものは、聞こえる距離なら向かう
+    for (const m of F.mimis) if (m.state !== 'sleep' && (m.atBell || hf[m.cell()] <= BELL_RES_HEAR)) m.hear({ x: p.x, y: p.y, strength: BELL_RES_STR });
+  }
+  if (R.left === 0) { S('bellResidueEnd'); msg(BELL_TEXT.end, 2.4); }
+}
+function bellResidueOn() { return !!(F && F.bellRes && F.bellRes.left > 0); }
+
+// ---- 鐘裏・写し身・還らず（design8 2章・3章）。描画が見るのは F.deep と F.yoin（drawDeep） ----
+const YOIN_MASK = 2.0, YOIN_RISE = 0.4, YOIN_STR = 0.45;     // 余韻：鈴が聞かれない秒、壁が明けるまで、明るさ
+const KANEMORI_STEP = 6, KANEMORI_TIME = 2.0, KANEMORI_FIELD = 48;   // 鐘守：余韻の間に進む最大セル・秒・音をたどる最大距離
+const CBELL_R = 8, CBELL_COOL = 4, CBELL_STR = 0.5;            // 割れ鐘：見える範囲・鳴り直すまで・明るさ
+const NISU_SAMPLE = 0.1, NISU_CUE = 3, NISU_SAFE = 5;            // 似姿：通り道を覚える間隔・湧く前ぶれの秒・湧くとき自分から離れている距離                                       // 似姿：通り道を覚える間隔（秒）
+const KUCHI_DELAY = 1.5, KUCHI_MIN = 12, KUCHI_MAX = 20, KUCHI_COOL = 3, KUCHI_STR = 0.5, KUCHI_DOTS = 40;   // 口真似
+const FALSE_BUBBLE_BREATH = 6;                                 // 徒泡：触れると息 −6秒
+const HIGUI_NEAR = 4, HIGUI_COLD_TIME = 5, HIGUI_REPATH = 0.4;  // 灯喰い：近い距離、灯籠が消えるまで、道を引き直す間隔
+const COLD_REST_WAIT = 30;                                     // 冷えた凪の間：古い灯籠に火が移るまで（秒）
+const GLITCH_CHAR = 3, GLITCH_BLANK = 5;                       // 3章：文字が一つ違う秒、層の数字が空白の秒
+const DEEP_TEXT = {
+  waregane: '欠けた鐘。鳴らせば、何かが来る。', falseBubble: '泡ではなかった。', higui: '灯籠が、冷えていく。', higuiLost: '灯籠が、冷えきった。',
+  coldPoem: '灯籠は、もう冷たい。', coldHint: 'ここでは、何も聞いていない。たぶん。', coldLamp: '灯籠は、まだ冷たい。',
+  mirage: n => n >= 60 ? 'どこへ行くの。' : n >= 50 ? 'まだ、帰さない。' : '光は、消えた。',
+  deepRank: 'まだ、そこにいるの。',
+  shellsongYoin: '貝の声は、鐘にまぎれない。',
+};
+// 置き場所：入口から BFS で minD 以上の水のセル。edge なら岩に接するセルだけ。ほかの物から sep 以上離して n 個
+function deepSpots(cave, n, rng, minD, sep, avoid, edge = false) {
+  if (!n) return [];
+  const { w, grid } = cave, df = distanceField(cave, cave.start.x, cave.start.y);
+  let cand = [];
+  for (let i = 0; i < df.length; i++) {
+    if (grid[i] === ROCK || !(df[i] >= minD && df[i] < Infinity)) continue;
+    if (edge && !(grid[i - 1] === ROCK || grid[i + 1] === ROCK || grid[i - w] === ROCK || grid[i + w] === ROCK)) continue;
+    cand.push(i);
+  }
+  if (!cand.length) for (let i = 0; i < df.length; i++) if (grid[i] !== ROCK && df[i] >= 6 && df[i] < Infinity) cand.push(i);
+  const out = [];
+  for (let k = 0; k < n && cand.length; k++) {
+    let pick = null;
+    for (let t = 0; t < 60 && !pick; t++) {
+      const i = cand[Math.floor(rng() * cand.length)];
+      const o = { x: i % w + 0.5, y: Math.floor(i / w) + 0.5 };
+      if ([...avoid, ...out].every(a => Math.hypot(a.x - o.x, a.y - o.y) >= (t < 40 ? sep : sep / 2))) pick = o;
+    }
+    if (pick) out.push(pick);
+  }
+  return out;
+}
+// 距離の場をたどって1歩（4近傍で値の小さい方のセルの中心へ）。動けなければ false
+function stepDown(o, field, step) {
+  const { w, h } = F.cave, cx = Math.floor(o.x), cy = Math.floor(o.y);
+  let best = cy * w + cx, bv = field[best];
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const x = cx + dx, y = cy + dy;
+    if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    const j = y * w + x;
+    if (field[j] < bv) { bv = field[j]; best = j; }
+  }
+  const tx = best % w + 0.5, ty = Math.floor(best / w) + 0.5, dx = tx - o.x, dy = ty - o.y, d = Math.hypot(dx, dy);
+  if (d < 1e-3) return false;
+  const s = Math.min(step, d); o.x += dx / d * s; o.y += dy / d * s;
+  return true;
+}
+function initDeepFloor(def, cave, ccfg) {
+  F.deep = null; F.yoin = null;
+  if ((F.idx + 1) < KANEURA_FROM) return;
+  const rng = makeRng(((run.seed + (F.idx + 1) * 7919) ^ 0xdeeb) >>> 0);
+  const bm = F.bm, n = F.idx + 1;
+  const avoid = [cave.start, cave.gate, ...cave.shells, ...cave.bubbles];
+  const D3 = F.deep = { kanemori: [], cbells: [], nisu: [], hist: [], histStart: now, histT: 0, kuchi: [], fakeDots: [], falseB: [], higui: [], coldT: 0,
+    pf: null, pfT: 0, mirages: [], sg: null, glitches: [], yoinSeen: false, higuiHinted: false };
+  // 余韻（鐘裏・写し身）。止んだ鐘では来ない＝鐘守も出さない
+  if (def.yoin > 0) {
+    const every = Math.max(8, def.yoin - bm.yoinMinus);
+    F.yoin = { every, next: now + every, at: -1e9, bright: def.yoinBright || 1, far: def.band === 'utsushimi' };
+    D3.kanemori = deepSpots(cave, def.kanemori || 0, rng, 20, 12, avoid).map(o => ({ ...o, hx: o.x, hy: o.y, target: null, field: null, left: 0, moveUntil: -1e9, moveAt: -1e9, flashAt: -1e9 }));
+  }
+  D3.cbells = deepSpots(cave, def.crackedBells || 0, rng, 10, 10, avoid, true).map(o => ({ ...o, rangAt: -1e9, flashAt: -1e9, seen: false }));
+  // 写し身・還らず：似姿（20秒前の通り道をなぞる。異変「二人目」は10秒前をもう1体）
+  if (def.nisugata) {
+    const mk = delay => ({ delay, k: 0, x: cave.start.x, y: cave.start.y, cx: cave.start.x, cy: cave.start.y, on: false, spawnIn: Infinity, flashAt: -1e9 });
+    D3.nisu.push(mk(def.nisuDelay + bm.shadowDelay));
+    if (def.nisugata2) D3.nisu.push(mk(10 + bm.shadowDelay));
+  }
+  D3.kuchi = Array.from({ length: def.kuchimane || 0 }, () => ({ cool: 0 }));
+  D3.falseB = deepSpots(cave, def.falseBubbles || 0, rng, 15, 8, avoid).map(o => ({ ...o, flashAt: -1e9, seen: false, gone: false }));
+  // 還らず：灯喰い・水面の幻・迷い門
+  D3.higui = deepSpots(cave, def.higui || 0, rng, 30, 14, avoid).map(o => ({ ...o, hx: o.x, hy: o.y, flashAt: -1e9 }));
+  D3.mirages = deepSpots(cave, def.mirages || 0, rng, 15, 10, [...avoid, ...D3.falseB]).map(o => ({ ...o, gone: false }));
+  if (def.mayoimon) D3.sg = { every: def.mayoimon, next: null, spots: deepSpots(cave, 6, rng, 25, 12, [cave.start]) };
+  // 3章：写し身から HUD の文字が一つ違う（1層に1〜2回）、50層から層の数字が空白に（1層に1回）
+  if (n >= UTSUSHIMI_FROM) {
+    const c = 1 + (rng() < 0.5 ? 1 : 0);
+    for (let k = 0; k < c; k++) D3.glitches.push({ kind: 'char', t: now + 20 + rng() * 90, dur: GLITCH_CHAR });
+  }
+  if (n >= 50) D3.glitches.push({ kind: 'blank', t: now + 15 + rng() * 80, dur: GLITCH_BLANK });
+  // 余韻のある層に異変「貝の歌」：貝の声は余韻の2秒でも聞かれるので一言（目黒 軽微2）
+  if (F.yoin && def.anomaly === 'shellsong') later.push({ t: now + 6, fn: () => featHint('shellsongYoin', DEEP_TEXT.shellsongYoin) });
+}
+function glitchOn(kind) { return !!(F && F.deep && F.deep.glitches.some(g => g.kind === kind && now >= g.t && now < g.t + g.dur)); }
+function yoinMask() { return !!(F && F.yoin && now - F.yoin.at < YOIN_MASK); }
+// doPing から：深い層のものに音と光が届いた
+function deepHeard(x, y, str, source, hf, hr, cast) {
+  const D3 = F.deep;
+  if (!D3) return;
+  const ci = o => Math.floor(o.y) * F.cave.w + Math.floor(o.x);
+  const litAt = (o, fn) => { const d = cast.cellDist[ci(o)]; if (d < Infinity) later.push({ t: now + d / WAVE_SPEED, fn: () => { o.flashAt = now; if (fn) fn(o); } }); };
+  const masked = source === 'player' && yoinMask();   // 余韻の2秒に鳴らした鈴は、誰にも聞かれない
+  // 鐘守：余韻までの間に聞いた最後の音の場所を覚える
+  for (const k of D3.kanemori) {
+    if (source !== 'auto' && !masked && hf[ci(k)] <= hr) later.push({ t: now + hf[ci(k)] / WAVE_SPEED, fn: () => { k.target = { x, y }; } });
+    litAt(k, () => markSeen('foe', 'kanemori'));
+  }
+  // 割れ鐘：音が届くと小さな余韻（鐘守を呼ぶ）
+  for (const cb of D3.cbells) {
+    if (source !== 'auto' && source !== 'cbell' && hf[ci(cb)] <= hr && now - cb.rangAt > CBELL_COOL) {
+      cb.rangAt = now;
+      later.push({ t: now + hf[ci(cb)] / WAVE_SPEED, fn: () => ringCrackedBell(cb) });
+    }
+    litAt(cb, o => { if (!o.seen) { o.seen = true; featHint('waregane', DEEP_TEXT.waregane); markSeen('term', 'waregane'); } });
+  }
+  for (const n of D3.nisu) if (n.on) litAt(n, () => markSeen('foe', 'nisugata'));   // 似姿を照らしても何も言わない
+  for (const b of D3.falseB) if (!b.gone) litAt(b, o => { o.seen = true; });         // 徒泡：照らしても泡の音はしない
+  for (const g of D3.higui) litAt(g, () => markSeen('foe', 'higui'));
+  // 口真似：自分の鈴の1.5秒後に、別の場所から偽の鈴
+  if (source === 'player') {
+    const px = x, py = y;
+    for (const q of D3.kuchi) {
+      if (now < q.cool) continue;
+      q.cool = now + KUCHI_COOL;
+      later.push({ t: now + KUCHI_DELAY, fn: () => mimicBell(px, py) });
+      break;   // 1回の鈴に1つ（2体いるときは、鳴らす間隔が詰まる）
+    }
+  }
+}
+function ringCrackedBell(cb) {
+  cb.rangAt = now; cb.flashAt = now;
+  const dist01 = Math.max(0, 1 - Math.hypot(cb.x - F.p.x, cb.y - F.p.y) / 24), pan = Math.max(-1, Math.min(1, (cb.x - F.p.x) / 12));
+  S('crackedBell', pan, dist01);
+  F.echo.add(castRays(F.cave, cb.x, cb.y, CBELL_R, Math.max(90, N_RAYS >> 1), REFLECT_RANGE, 1), now, CBELL_STR, WAVE_SPEED);
+  F.rings.push({ x: cb.x, y: cb.y, t0: now, col: FCOL.RELIC, speed: WAVE_SPEED * 0.3, max: 3, a: 0.45 });
+  for (const k of F.deep.kanemori) k.target = { x: cb.x, y: cb.y };
+}
+function mimicBell(px, py) {
+  if (!F || !F.deep) return;
+  const cave = F.cave, df = distanceField(cave, px, py, { maxDist: KUCHI_MAX });
+  const cand = [];
+  for (let i = 0; i < df.length; i++) if (df[i] >= KUCHI_MIN && df[i] <= KUCHI_MAX && cave.grid[i] !== ROCK) cand.push(i);
+  if (!cand.length) return;
+  const i = cand[Math.floor(F.rng() * cand.length)], fx = i % cave.w + 0.5, fy = Math.floor(i / cave.w) + 0.5;
+  const pan = Math.max(-1, Math.min(1, (fx - F.p.x) / 12));
+  S('mimicBell', pan, Math.max(0, 1 - Math.hypot(fx - F.p.x, fy - F.p.y) / 24));
+  markSeen('foe', 'kuchimane');
+  // 偽の残響：そこに無い壁（水のセル）に、線を結ばない点だけ
+  for (let k = 0; k < KUCHI_DOTS; k++) {
+    const a = (k / KUCHI_DOTS) * Math.PI * 2 + F.rng() * 0.1, r = 3 + F.rng() * 3.5;
+    const x = fx + Math.cos(a) * r, y = fy + Math.sin(a) * r;
+    if (x < 0 || y < 0 || x >= cave.w || y >= cave.h || cave.grid[Math.floor(y) * cave.w + Math.floor(x)] === ROCK) continue;
+    F.deep.fakeDots.push({ x, y, t0: now + r / WAVE_SPEED });
+  }
+  // ミミナリと鐘守は偽の鈴にも向かう
+  const { r: hr, field: hf } = hearField(fx, fy, radiusFor(KUCHI_STR));
+  for (const m of F.mimis) { const d = hf[m.cell()]; if (m.state !== 'sleep' && d <= hr) later.push({ t: now + d / WAVE_SPEED, fn: () => m.hear({ x: fx, y: fy, strength: KUCHI_STR }) }); }
+  for (const k of F.deep.kanemori) if (hf[Math.floor(k.y) * cave.w + Math.floor(k.x)] <= hr) k.target = { x: fx, y: fy };
+}
+function caughtBy(o, r = CATCH_DIST) { return Math.hypot(o.x - F.p.x, o.y - F.p.y) < r && F.invuln <= 0 && !(DEBUG && dbg.inv); }
+function updateDeep(dt) {
+  const D3 = F.deep;
+  if (!D3 || F.ending > 0 || F.dying > 0) return;
+  const p = F.p;
+  // 余韻
+  const Y = F.yoin;
+  if (Y && now >= Y.next && F.intro <= 0) {
+    Y.at = now; Y.next = now + Y.every;
+    S('yoin', Y.far);
+    lightAllWalls(p.x, p.y, YOIN_RISE, YOIN_STR * Y.bright * (settings.calm ? 0.6 : 1));   // calm では ×0.6（千早 L-7）
+    if (!D3.yoinSeen) { D3.yoinSeen = true; markSeen('term', 'yoin'); }
+    for (const k of D3.kanemori) {
+      k.flashAt = now + KANEMORI_TIME * 0.5;   // 余韻の光で姿（もや）が見える
+      if (!k.target) continue;
+      k.field = distanceField(F.cave, k.target.x, k.target.y, { maxDist: KANEMORI_FIELD });
+      k.left = KANEMORI_STEP; k.moveUntil = now + KANEMORI_TIME; k.moveAt = now; k.target = null;
+    }
+  }
+  let kd = Infinity, kMoving = false;
+  for (const k of D3.kanemori) {
+    if (now < k.moveUntil && k.left > 0 && k.field) {
+      const step = Math.min(k.left, KANEMORI_STEP / KANEMORI_TIME * dt);
+      if (stepDown(k, k.field, step)) { k.left -= step; kMoving = true; } else k.left = 0;
+    }
+    kd = Math.min(kd, Math.hypot(k.x - p.x, k.y - p.y));
+    if (caughtBy(k)) { loseLantern('捕まった'); return; }
+  }
+  if (D3.kanemori.length) S('kanemori', Math.max(0, 1 - kd / 16), kMoving);
+  // 似姿：通り道を覚えて、delay 秒前の場所へ
+  D3.histT -= dt;
+  if (D3.histT <= 0) { D3.histT = NISU_SAMPLE; D3.hist.push({ t: now, x: p.x, y: p.y }); }
+  let nd = Infinity, npan = 0;
+  for (const n of D3.nisu) {
+    const tt = now - n.delay;
+    if (!n.on) {
+      // 湧く前（目黒 中1）：湧く点は delay 秒前の自分の場所。3秒前から spawnIn が 3→0（白石さんの前ぶれの絵・小さな音）。
+      // 湧く時刻になっても自分がその点の近くにいる間は湧かずに待つ（見えないまま湧いて捕まる、をなくす）
+      const left = D3.histStart - tt;
+      if (D3.hist.length) while (n.k + 1 < D3.hist.length && D3.hist[n.k + 1].t <= tt) n.k++;
+      const h = D3.hist[n.k] || { x: F.checkpoint.x, y: F.checkpoint.y };
+      n.cx = h.x; n.cy = h.y;
+      n.spawnIn = left > NISU_CUE ? Infinity : Math.max(0, left);
+      if (n.spawnIn <= NISU_CUE) S('nisugata', 0.12 * (1 - n.spawnIn / NISU_CUE), Math.max(-1, Math.min(1, (h.x - p.x) / 12)));
+      if (left > 0 || !D3.hist.length || Math.hypot(h.x - p.x, h.y - p.y) < NISU_SAFE) continue;
+      n.on = true; n.spawnIn = null;
+    }
+    while (n.k + 1 < D3.hist.length && D3.hist[n.k + 1].t <= tt) n.k++;
+    n.x = D3.hist[n.k].x; n.y = D3.hist[n.k].y;
+    const d = Math.hypot(n.x - p.x, n.y - p.y);
+    if (d < nd) { nd = d; npan = Math.max(-1, Math.min(1, (n.x - p.x) / 12)); }
+    if (caughtBy(n)) { loseLantern('捕まった'); return; }
+  }
+  if (D3.nisu.length) S('nisugata', nd < Infinity ? Math.max(0, 1 - nd / 12) : 0, npan);
+  D3.fakeDots = D3.fakeDots.filter(d => now - d.t0 < F.echoLife);
+  // 徒泡
+  for (const b of D3.falseB) {
+    if (b.gone || Math.hypot(b.x - p.x, b.y - p.y) >= 1.0) continue;
+    b.gone = true; F.breath -= FALSE_BUBBLE_BREATH;
+    S('falseBubble'); markSeen('foe', 'adaawa'); msg(DEEP_TEXT.falseBubble, 2.0);
+    F.rings.push({ x: b.x, y: b.y, t0: now, col: C.SINK, speed: 2, max: 1.2, a: 0.5 });
+  }
+  // 灯喰い：いつも自分へゆっくり寄る（苔の上では見失う）。4セル以内に5秒いられると灯籠が1つ消える
+  if (D3.higui.length) {
+    const lost = inMoss(p.x, p.y);
+    D3.pfT -= dt;
+    if (!lost && (D3.pfT <= 0 || !D3.pf)) { D3.pfT = HIGUI_REPATH; D3.pf = distanceField(F.cave, p.x, p.y, { maxDist: 400 }); }
+    let hd = Infinity;
+    for (const g of D3.higui) {
+      if (!lost && D3.pf) stepDown(g, D3.pf, F.def.higuiSpeed * dt);
+      hd = Math.min(hd, Math.hypot(g.x - p.x, g.y - p.y));
+    }
+    S('higui', Math.max(0, 1 - hd / 12));
+    if (hd <= HIGUI_NEAR && !(DEBUG && dbg.inv) && F.invuln <= 0) {
+      markSeen('foe', 'higui');
+      if (!D3.higuiHinted) { D3.higuiHinted = true; featHint('higui', DEEP_TEXT.higui); }
+      D3.coldT += dt / HIGUI_COLD_TIME;
+      if (D3.coldT >= 1) { D3.coldT = 0; loseLantern(DEEP_TEXT.higuiLost); return; }
+    } else D3.coldT = Math.max(0, D3.coldT - dt / HIGUI_COLD_TIME);
+  }
+  // 水面の幻：触れると消えて、言葉だけ
+  for (const m of D3.mirages) {
+    if (m.gone || Math.hypot(m.x - p.x, m.y - p.y) >= REST_SURFACE_R) continue;
+    m.gone = true; S('mirage'); markSeen('foe', 'minamo'); msg(DEEP_TEXT.mirage(F.idx + 1), 2.4);
+  }
+  // 迷い門：開いた底門が40秒ごとに移る（2秒前から光がゆっくり薄くなる）
+  const sg = D3.sg;
+  if (sg && F.gate.open) {
+    if (sg.next === null) sg.next = now + sg.every;
+    F.gate.fade = Math.max(0, Math.min(1, (sg.next - now) / 2));
+    if (now >= sg.next) {
+      const to = sg.spots.filter(o => Math.hypot(o.x - F.gate.x, o.y - F.gate.y) >= 12 && Math.hypot(o.x - p.x, o.y - p.y) >= 8);
+      if (to.length) { const o = to[Math.floor(F.rng() * to.length)]; F.gate.x = o.x; F.gate.y = o.y; F.gate.flashAt = now; }
+      sg.next = now + sg.every; F.gate.fade = 1;
+    }
+  }
+}
+// 灯籠を失ったとき：似姿は覚えた道を捨てて、delay 秒後にまた現れる。灯喰いは元の場所へ
+function deepRespawn() {
+  const D3 = F.deep;
+  if (!D3) return;
+  D3.hist = []; D3.histStart = now; D3.histT = 0;
+  for (const n of D3.nisu) { n.k = 0; n.on = false; n.spawnIn = Infinity; }
+  for (const g of D3.higui) { g.x = g.hx; g.y = g.hy; }
+  D3.coldT = 0;
+  for (const k of D3.kanemori) { k.moveUntil = -1e9; k.target = null; if (Math.hypot(k.x - F.checkpoint.x, k.y - F.checkpoint.y) < 8) { k.x = k.hx; k.y = k.hy; } }
+}
+// 鐘裏・写し身・還らずの見た目（白石 art10。design8 3章。判定や数値には触れない。点滅はしない）
+function drawDeep(px1) {
+  const D3 = F.deep;
+  if (!D3 || F.finale > 0) return;
+  const p = F.p, full = DEBUG && dbg.full, calm = settings.calm;
+  const vis = (t0, dur) => { const a = now - t0; return a >= -1 && a < dur ? Math.min(1, 1 - a / dur) : 0; };
+  const near = (o, r) => { const d = Math.hypot(o.x - p.x, o.y - p.y); return d < r ? 1 - d / r : 0; };
+  const gco = ctx.globalCompositeOperation;
+  // 割れ鐘：小さな釣鐘。ふちが一か所欠け、胴にジグザグのひび。鈴が届いて鳴った後は、ひびから鈍い金がにじむ
+  for (const cb of D3.cbells) {
+    const rv = vis(cb.rangAt, 4);
+    const a = Math.max(vis(cb.flashAt, F.echoLife), near(cb, 4) * 0.7, rv, full ? 0.5 : 0);
+    if (a <= 0.01) continue;
+    const x = cb.x, y = cb.y, R = 0.8;
+    ctx.globalCompositeOperation = 'lighter';
+    if (rv > 0) { soft(softSprite(...FCOL.RELIC), x, y, 1.8, 0.35 * rv); ctx.globalAlpha = 1; }
+    bellPath(x, y, R);
+    ctx.fillStyle = rgba(FCOL.RELIC, 0.08 * a); ctx.fill();
+    ctx.strokeStyle = rgba(mix(FCOL.RELIC, [120, 110, 90], 0.35), 0.8 * a); ctx.lineWidth = 1.5 * px1; ctx.lineJoin = 'round'; ctx.stroke();
+    // ひび（上から下へ、胴を斜めに走る）
+    ctx.beginPath(); ctx.moveTo(x + 0.06, y - R * 0.62); ctx.lineTo(x - 0.1, y - R * 0.2); ctx.lineTo(x + 0.08, y + R * 0.05); ctx.lineTo(x - 0.05, y + R * 0.3); ctx.lineTo(x + 0.12, y + R * 0.6);
+    ctx.strokeStyle = rgba(mix(FCOL.RELIC, [255, 240, 205], 0.4), (0.55 + 0.4 * rv) * a); ctx.lineWidth = 1.1 * px1; ctx.stroke();
+    // 欠けたふち：右下の角を闇の色で削る
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.beginPath(); ctx.moveTo(x + R * 0.38, y + R * 0.64); ctx.lineTo(x + R * 0.72, y + R * 0.64); ctx.lineTo(x + R * 0.62, y + R * 0.38); ctx.closePath();
+    ctx.fillStyle = 'rgba(3,3,3,0.95)'; ctx.fill();
+    ctx.lineJoin = 'miter';
+  }
+  ctx.globalCompositeOperation = gco;
+  // 鐘守：余韻の光の間だけ見える、くすんだ青銅色のもや。ゆっくり回る3つのふくらみと、光を吸う暗い芯。
+  // 進んでいる間（moveUntil まで）は、来た方へ淡い尾を引く
+  for (const k of D3.kanemori) {
+    const a = Math.max(vis(k.flashAt, 1.6), full ? 0.4 : 0);
+    if (a <= 0.01) continue;
+    const t = now * 0.35 + k.hx * 1.7;
+    ctx.globalCompositeOperation = 'lighter';
+    for (let j = 0; j < 5; j++) {
+      const an = t * (j % 2 ? -1 : 1) + j * 1.26, rr = 0.8 + 0.35 * Math.sin(now * 0.5 + j * 1.7);
+      soft(softSprite(128, 122, 100), k.x + Math.cos(an) * rr, k.y + Math.sin(an) * rr * 0.75, 1.0 + 0.3 * (j % 3), a * 0.26);
+    }
+    // 進む向き（見た目用に前の位置を覚えておく。_lx/_ly/_ang は描画だけが使う）
+    if (k._lx != null && Math.hypot(k.x - k._lx, k.y - k._ly) > 0.005) k._ang = Math.atan2(k.y - k._ly, k.x - k._lx);
+    k._lx = k.x; k._ly = k.y;
+    if (now < k.moveUntil && k.moveAt != null && k._ang != null) {
+      const mf = Math.max(0, Math.min(1, (now - k.moveAt) / KANEMORI_TIME));
+      const ang = k._ang + Math.PI;
+      for (let j = 1; j <= 3; j++) soft(softSprite(150, 136, 100), k.x + Math.cos(ang) * 0.5 * j, k.y + Math.sin(ang) * 0.5 * j, 0.8, a * 0.18 * (1 - j / 4) * (1 - mf * 0.5));
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    soft(softSprite(0, 0, 0), k.x, k.y, 0.6, a * 0.55); ctx.globalAlpha = 1;
+    // もやの中に、ほんのかすかな釣鐘の輪郭（気のせいかと思うくらい）
+    ctx.globalCompositeOperation = 'lighter';
+    bellPath(k.x, k.y + 0.05, 0.7); ctx.strokeStyle = rgba([150, 136, 100], 0.1 * a); ctx.lineWidth = 1 * px1; ctx.stroke();
+  }
+  ctx.globalCompositeOperation = gco;
+  // 似姿：コダマと同じ丸い体。ただし灰色で、目もほっぺも口もない。ほんの少し透けて、体のにじみは冷たい
+  for (const n of D3.nisu) {
+    // art11（目黒 中1）：湧く前の合図。湧く予定の点（n.cx, n.cy）に、3秒前から冷たい灰のもやが濃くなり、
+    // 細い輪が内へゆっくり縮んでいく（点滅しない）。自分が近くて湧くのを待っている間（spawnIn が 0）は、濃いままゆっくり息づく
+    if (!n.on && n.spawnIn != null && isFinite(n.spawnIn) && n.cx != null) {
+      const w = Math.max(0, Math.min(1, 1 - n.spawnIn / 3)), br = n.spawnIn <= 0 ? 0.85 + 0.15 * Math.sin(now * 1.6) : 1;
+      ctx.globalCompositeOperation = 'lighter';
+      soft(softSprite(120, 130, 150), n.cx, n.cy, 1.6, 0.28 * w * br);
+      soft(softSprite(150, 170, 200), n.cx, n.cy, 0.6, 0.22 * w * br); ctx.globalAlpha = 1;
+      const rr = calm ? 0.9 : 0.5 + 1.2 * (1 - ((now * 0.5) % 1));
+      ctx.beginPath(); ctx.arc(n.cx, n.cy, rr, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(150,190,230,${0.35 * w * br})`; ctx.lineWidth = 1.2 * px1; ctx.stroke();
+      ctx.globalCompositeOperation = gco;
+    }
+    if (!n.on) continue;
+    const a = Math.max(vis(n.flashAt, CREATURE_REVEAL_TIME * 1.5), near(n, AMBIENT_RADIUS + 1) * 0.8, full ? 0.5 : 0);
+    // art11（千早 M-3）：暗い小さな画面でも気づけるよう、ふちに冷たい色の細い縁。体より少し遠くからごく淡く見え始める（見えすぎない程度）
+    const ra = Math.max(a, near(n, AMBIENT_RADIUS + 4) * 0.45);
+    if (ra <= 0.01) continue;
+    const r = Math.max(0.3, 5.5 * px1), jig = calm ? 0 : Math.sin(now * 2.1 + 1.3) * 0.025;
+    ctx.globalCompositeOperation = 'lighter';
+    soft(softSprite(120, 126, 140), n.x, n.y, r * 3.2, 0.16 * a);
+    ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.ellipse(n.x, n.y, r * 1.25 * (1 + jig), r * 1.25 * (1 - jig), 0, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(150,190,230,${0.6 * ra})`; ctx.lineWidth = Math.max(1.6 * px1, r * 0.16); ctx.stroke();
+    ctx.strokeStyle = `rgba(150,190,230,${0.12 * ra})`; ctx.lineWidth = Math.max(4 * px1, r * 0.5); ctx.stroke();
+    if (a <= 0.01) continue;
+    ctx.globalCompositeOperation = 'source-over';
+    const g = ctx.createRadialGradient(n.x - r * 0.25, n.y - r * 0.3, r * 0.1, n.x, n.y, r * 1.05);
+    g.addColorStop(0, `rgba(196,198,206,${0.85 * a})`); g.addColorStop(0.6, `rgba(150,152,162,${0.75 * a})`); g.addColorStop(1, `rgba(110,114,128,${0.12 * a})`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(n.x, n.y, r * 1.05 * (1 + jig), r * 1.05 * (1 - jig), 0, 0, Math.PI * 2); ctx.fill();
+    // 目のあるはずの所が、わずかにくぼんで見えるだけ
+    ctx.fillStyle = `rgba(90,92,104,${0.18 * a})`;
+    for (const sd of [-1, 1]) { ctx.beginPath(); ctx.ellipse(n.x + sd * r * 0.36, n.y + r * 0.06, r * 0.16, r * 0.12, 0, 0, Math.PI * 2); ctx.fill(); }
+  }
+  ctx.globalCompositeOperation = gco;
+  // 口真似の偽の残響：そこに無い壁の「点だけ」（線は結ばない）。本物の当たり点と同じ色の小さな点
+  if (D3.fakeDots.length) {
+    const wc = mix(hex(bandWall(F.def)), [255, 255, 255], 0.3);
+    ctx.globalCompositeOperation = 'lighter';
+    for (const d of D3.fakeDots) {
+      const age = now - d.t0; if (age < 0 || age > F.echoLife) continue;
+      const f = 1 - age / F.echoLife;
+      ctx.fillStyle = rgba(wc, 0.75 * f);
+      ctx.beginPath(); ctx.arc(d.x, d.y, Math.max(0.05, 1.7 * px1), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalCompositeOperation = gco;
+  }
+  // 徒泡：本物の気泡と同じ形（見分けられないのが仕様）
+  for (const b of D3.falseB) {
+    if (b.gone) continue;
+    const a = Math.max(vis(b.flashAt, F.echoLife), near(b, AMBIENT_RADIUS + 1), full ? 0.6 : 0);
+    if (a > 0.01) drawBubble(b.x, b.y, a, px1);
+  }
+  // 灯喰い：光を吸う暗い穴。まわりから小さな火の粉がゆっくり吸い込まれていく。
+  // 近くにいて灯籠が冷えていく間（coldT）は、コダマから火の粉が細く引き寄せられる
+  for (const g of D3.higui) {
+    const a = Math.max(vis(g.flashAt, CREATURE_REVEAL_TIME * 1.5), near(g, HIGUI_NEAR + 2) * 0.7, full ? 0.5 : 0);
+    if (a <= 0.01) continue;
+    // 闇の中では黒い穴は見えないので、まわりに吸い寄せられた灯のくすんだ暈をつくり、その真ん中を黒く抜く
+    ctx.globalCompositeOperation = 'lighter';
+    soft(softSprite(...C.LANTERN), g.x, g.y, 2.2, a * 0.16);
+    ctx.globalCompositeOperation = 'source-over';
+    soft(softSprite(0, 0, 0), g.x, g.y, 1.4, a * 0.95);
+    soft(softSprite(0, 0, 0), g.x, g.y, 0.8, a); ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'lighter';
+    // 縁のくすんだ残り火の輪（ゆがんだ輪。ゆっくり形が変わる）
+    wobbleRing(g.x, g.y, 0.95, 0.05, (g.hx || 0) + (calm ? 0 : now * 0.4));
+    ctx.strokeStyle = rgba(C.LANTERN, 0.3 * a); ctx.lineWidth = 1 * px1; ctx.stroke();
+    // 吸い込まれる火の粉（ゆっくり内へ。calm では止めて置くだけ）
+    const N = 7;
+    for (let j = 0; j < N; j++) {
+      const ph = calm ? 0.5 : ((now * 0.25 + j / N) % 1);
+      const an = j * 2.4 + (calm ? 0 : now * 0.3), rr = 1.8 * (1 - ph) + 0.2;
+      ctx.fillStyle = rgba(C.LANTERN, 0.5 * a * Math.sin(ph * Math.PI));
+      ctx.beginPath(); ctx.arc(g.x + Math.cos(an) * rr, g.y + Math.sin(an) * rr, Math.max(0.03, 1.2 * px1), 0, Math.PI * 2); ctx.fill();
+    }
+    const ct = D3.coldT || 0;
+    if (ct > 0.02 && Math.hypot(g.x - p.x, g.y - p.y) < HIGUI_NEAR + 0.5) {
+      for (let j = 0; j < 5; j++) {
+        const ph = calm ? j / 5 : ((now * 0.5 + j / 5) % 1);
+        const qx = p.x + (g.x - p.x) * ph, qy = p.y + (g.y - p.y) * ph + Math.sin(ph * 6 + j) * 0.08;
+        ctx.fillStyle = rgba(C.LANTERN, 0.55 * ct * Math.sin(ph * Math.PI));
+        ctx.beginPath(); ctx.arc(qx, qy, Math.max(0.03, 1.3 * px1), 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+  ctx.globalCompositeOperation = gco;
+  // 水面の幻：凪の間の浮上の口と同じ光（見分けられないのが仕様）
+  for (const m of D3.mirages) if (!m.gone) drawSurfaceExit(m.x, m.y, px1);
+}
+
 // ---------- 更新 ----------
 const cam = { x: 0, y: 0 };
 function update(dt) {
@@ -973,6 +1553,8 @@ function update(dt) {
     }
   }
   F.echo.update(now);
+  // 60層から：自分のまわりの明るさが灯籠の数に合わせて小さくなる（灯籠1つで ×0.85。design8 3章）
+  if (F.def.stage >= 2) AMBIENT_RADIUS = AMBIENT_RADIUS_BASE * (F.def.ambientMult || 1) * (run.lanterns <= 1 ? 0.85 : run.lanterns === 2 ? 0.93 : 1);
   F.intro = Math.max(0, F.intro - dt);
   F.cool = Math.max(0, F.cool - dt);
   F.stoneCool = Math.max(0, F.stoneCool - dt);
@@ -1062,7 +1644,11 @@ function update(dt) {
         F.gate.open = true; F.gate.seen = true; S('gateOpen');
         F.rings.push({ x: F.gate.x, y: F.gate.y, t0: now, col: C.SHELL, speed: 30, max: 90, a: 0.7 });
         msg('底門が開いた');
-      } else if (!s.weeping) msg(`鳴り貝　${F.got}／3`);
+      } else if (!s.weeping) {
+        msg(`鳴り貝　${F.got}／3`);
+        // 写し身から：まれに一瞬「／4」に見える（design8 3章。遊ぶのに要る数ではない）
+        if (F.idx + 1 >= UTSUSHIMI_FROM && F.rng() < 0.25) { const f = floaters[floaters.length - 1]; f.alt = { text: `鳴り貝　${F.got}／4`, until: now + 0.35 }; }
+      }
     }
   }
   for (const b of F.bubbles) {
@@ -1084,7 +1670,9 @@ function update(dt) {
   // 凪の間（15-7）：古い灯籠（灯籠 +1、足りていれば +300点）と浮上の口
   if (F.rest) {
     const L = F.lamp;
-    if (!L.got && Math.hypot(L.x - p.x, L.y - p.y) < REST_LAMP_R) {
+    const nearLamp = Math.hypot(L.x - p.x, L.y - p.y) < REST_LAMP_R;
+    if (!L.got && nearLamp && now < L.warmAt) { if (!L.coldMsg) { L.coldMsg = true; msg(DEEP_TEXT.coldLamp, 2.0); } }   // 冷えた凪の間：30秒いるまで火が移らない
+    else if (!L.got && nearLamp) {
       L.got = true; L.flashAt = now;
       if (run.lanterns < LANTERNS) { run.lanterns++; msg('誰かの灯が、移ってきた。', 2.0, COL.LANTERN); }   // 文：星野 design6
       else { run.lamp += REST_LAMP_SCORE; addMultExtra(REST_LAMP_SCORE); msg(`灯は、もう抱えきれない。　+${REST_LAMP_SCORE}`, 2.0, COL.LANTERN); }
@@ -1100,6 +1688,9 @@ function update(dt) {
     if (now - s.t0 >= s.dur) { F.flying.splice(i, 1); doPing(s.tx, s.ty, STONE_STRENGTH, 'stone'); }
   }
 
+  if (F.bell) updateBell();   // 大鐘の間：残り音など（design8 1-4）
+  updateDeep(dt);
+  if (mode !== 'play' || !F) return;
   for (const m of F.mimis) {
     m.update(dt, now);
     if (Math.hypot(m.x - p.x, m.y - p.y) < CATCH_DIST && F.invuln <= 0 && !(DEBUG && dbg.inv)) {
@@ -1156,6 +1747,13 @@ function debugKey(code) {
   if (code === 'KeyH' && F.rest) { F.p.x = F.surface.x; F.p.y = F.surface.y + 0.3; }   // 凪の間：浮上の口へ
   if (code === 'KeyJ' && F.rest) { F.p.x = F.lamp.x; F.p.y = F.lamp.y; }               // 凪の間：古い灯籠へ
   if (code === 'KeyU' && F.utsuros.length) { F.p.x = F.utsuros[0].x; F.p.y = F.utsuros[0].y; }   // ウツロへ（声を喰われる確認）
+  if (code === 'KeyL' && F.bell) { F.p.x = F.bell.x + 0.8; F.p.y = F.bell.y; }   // 大鐘のそばへ
+  // 深い層へ飛ぶ：7 → 20層、8 → 21層、9 → 30層、0 → 40層（design8）
+  const jump = { Digit7: BELL_DEPTH, Digit8: KANEURA_FROM, Digit9: UTSUSHIMI_FROM, Digit0: KAERAZU_FROM }[code];
+  if (jump && F.ending <= 0 && F.dying <= 0 && mode === 'play') {
+    run.depth = jump - 1; run.stones = Math.max(run.stones, STONE_START); later.length = 0;
+    S('descend', jump - 1); buildFloor(jump - 1); F.fromDescend = true; return;
+  }
   if (code === 'KeyN') {
     if (F.ending > 0 || F.dying > 0 || mode !== 'play') return;   // 沈む途中で押しても2回抜けない
     F.shells.forEach(s => { if (!s.got) { s.got = true; F.got++; run.shells++; } });
@@ -1176,6 +1774,7 @@ function draw() {
   const p = F.p, cave = F.cave, def = F.def, life = F.echoLife;
   const wallHex = bandWall(def), tex = look.tex;
   wallJit = look.jit; wallBump = tex !== 'crystal';
+  wallHall = F.bell && look.hallR ? { x: F.bell.x, y: F.bell.y, r: look.hallR } : null;   // 大鐘の広間だけなめらかな壁（art10）
   updateUneasy();   // 不穏さ（art3）：近さ F.near を、ゆっくりなじませた値にする
   let sc = SC;
   if (F.finale > 0) {
@@ -1184,7 +1783,9 @@ function draw() {
     const t = Math.min(1, (3 - F.finale) / 1.2);
     const e = t * t * (3 - 2 * t);
     sc = SC + (fit - SC) * e;
-    cam.x += (cave.w / 2 - cam.x) * e * 0.2; cam.y += (cave.h / 2 - cam.y) * e * 0.2;
+    // 描画の回数によらず、時間で中央へ寄せる（遅い端末でも3秒でそろう。目黒 軽微6）
+    const f0 = F.finaleFrom || (F.finaleFrom = { x: cam.x, y: cam.y });
+    cam.x = f0.x + (cave.w / 2 - f0.x) * e; cam.y = f0.y + (cave.h / 2 - f0.y) * e;
   } else {
     cam.x += (p.x - cam.x) * 0.12; cam.y += (p.y - cam.y) * 0.12;
     if (Math.abs(cam.x - p.x) > 20 || Math.abs(cam.y - p.y) > 20) { cam.x = p.x; cam.y = p.y; }
@@ -1452,6 +2053,19 @@ function draw() {
     }
     ctx.setLineDash(st.dash && tex !== 'stipple' ? [2 * px1, 4 * px1] : []);
     mainLine(segs, st.col, a * (1 - 0.15 * uneasy), st.width, st.glow);
+    // 鐘裏（art10。design8 3章）：光で見える壁の輪郭が、0.1セルだけずれて二重に見える（止まったずれ。calm ではなくす）
+    if (def.band === 'kaneura' && !settings.calm) {
+      ctx.save(); ctx.translate(0.1, 0.05);
+      offPath(segs, 0); ctx.setLineDash([]);
+      ctx.strokeStyle = rgba(st.col, a * 0.42); ctx.lineWidth = Math.max(0.8, st.width * 0.6) * px1; ctx.stroke();
+      ctx.restore();
+    }
+    // 還らず（art10）：残響が呼吸のようにゆっくり膨らんで縮む（外側へ最大0.1セル、4秒周期。calm ではなくす）
+    if (def.band === 'kaerazu' && !settings.calm) {
+      const br = 0.5 - 0.5 * Math.cos(now * Math.PI / 2);
+      offPath(segs, 0); ctx.setLineDash([]);
+      ctx.strokeStyle = rgba(st.col, a * 0.16 * br); ctx.lineWidth = Math.max(st.width * px1, 0.2 * br); ctx.stroke();
+    }
     // 不穏さ（art3）：ミミナリが近いと、壁の線がかすかに揺らいでにじむ（ずれた淡い影の線。ゆっくり漂う）
     if (uneasy > 0.08 && tex !== 'stipple') {
       const gd = (0.6 + 1.2 * uneasy) * px1, ga = now * 0.9 + k * 0.4;
@@ -1575,16 +2189,36 @@ function draw() {
   // 底門
   {
     const gt = F.gate;
-    if (gt.open) drawGateOpen(gt.x, gt.y, 0.55 + 0.25 * Math.sin(now * 2.5), px1);
+    if (gt.open) drawGateOpen(gt.x, gt.y, (0.55 + 0.25 * Math.sin(now * 2.5)) * (gt.fade ?? 1), px1);   // 迷い門：移る前に薄くなる
     else {
       const a = Math.max(vis(gt.flashAt, life) * 0.95, nearA(gt, 3.5) * 0.9, full ? 0.6 : 0);
       if (a > 0.01) drawGateClosed(gt.x, gt.y, rgba(C.GATE_CLOSED, a), px1);
       else if (gt.seen) memMark(gt, (x, y, c) => drawGateClosed(x, y, c, px1));
     }
   }
+  // 大鐘（design8 1章。白石 art10：drawBigBell）と、鐘の残り音（自分から漏れる金の輪：drawBellResidue）
+  if (F.bell) {
+    const b = F.bell;
+    const a = Math.max(vis(b.flashAt, life) * 0.95, nearA(b, 6) * 0.8, b.rung ? 0.25 + 0.5 * vis(b.rungAt, 8) : 0, full ? 0.6 : 0);
+    if (a > 0.01) drawBigBell(b, a, px1);
+    else if (b.seen) memMark(b, (x, y, c) => { bellPath(x, y, 2.2); ctx.strokeStyle = c; ctx.lineWidth = 2 * px1; ctx.stroke(); });
+    drawBellWave(b, px1);
+  }
+  if (bellResidueOn()) drawBellResidue(p, px1);
+  drawDeep(px1);   // 鐘裏・写し身・還らず（仮の見た目。design8 2章）
   // 凪の間（15-7）：古い灯籠・浮上の口・出口の言葉（仮の見た目。白石が仕上げる場所：drawRestLamp・drawSurfaceExit・drawRestLabels）
   if (F.rest) {
-    if (!F.lamp.got) drawRestLamp(F.lamp.x, F.lamp.y, px1);
+    if (!F.lamp.got) {   // 冷えた凪の間：火が移るまでは暗く、30秒かけてゆっくり明るく（仮。白石が仕上げる）
+      const warm = F.lamp.warmAt ? Math.max(0, Math.min(1, 1 - (F.lamp.warmAt - now) / COLD_REST_WAIT)) : 1;
+      drawRestLamp(F.lamp.x, F.lamp.y, px1);
+      // art10：冷えた灯籠。drawRestLamp の中で globalAlpha が戻るので、上から冷たい闇をかぶせて暗くする（火が移るにつれ晴れる）
+      if (warm < 1) {
+        const gco = ctx.globalCompositeOperation; ctx.globalCompositeOperation = 'source-over';
+        soft(softSprite(2, 8, 14), F.lamp.x, F.lamp.y - 0.4, 2.6, 0.8 * (1 - warm));
+        soft(softSprite(2, 8, 14), F.lamp.x, F.lamp.y - 0.4, 1.3, 0.6 * (1 - warm));
+        ctx.globalAlpha = 1; ctx.globalCompositeOperation = gco;
+      }
+    }
     drawSurfaceExit(F.surface.x, F.surface.y, px1);
     if (mode === 'play' || mode === 'pause') drawRestLabels(px1);   // 確かめ・結果の画面の後ろには出さない
   }
@@ -1598,12 +2232,12 @@ function draw() {
     const cool = now >= c.rangAt && now < c.readyAt && !charge;
     drawCrystal(c.x, c.y, a, px1, charge, now - c.rangAt, cool, c.k);
   }
-  // 遺り鈴（小さな釣鐘。くすんだ古い青銅。答えたとき・照らされたとき・そばにいるときだけ）
+  // 遺り鈴（コダマの鈴と同じ丸い鈴の形。くすんだ古い青銅。答えたとき・照らされたとき・そばにいるときだけ。art10）
   if (F.relic && !F.relic.got) {
     const r = F.relic, ans = vis(r.revealAt, FEAT.RELIC_REVEAL_TIME);
     const a = Math.max(ans, vis(r.flashAt, life), nearA(r, AMBIENT_RADIUS + 0.5), full ? 0.6 : 0);
     if (a > 0.01) drawRelic(r.x, r.y, a, px1, ans, Math.hypot(r.x - p.x, r.y - p.y) < FEAT.RELIC_PICKUP_R + 0.6);
-    else if (r.seen) memMark(r, (x, y, c) => { bellPath(x, y, 0.26); ctx.fillStyle = c; ctx.fill(); });
+    else if (r.seen) memMark(r, (x, y, c) => { suzuPath(x, y, 0.3); ctx.fillStyle = c; ctx.fill(); });
   }
   // 鳴り貝（金のホタテ）と泣き貝（月色の傾いた巻き貝。art9：形で見分ける）
   for (const s of F.shells) {
@@ -1678,8 +2312,14 @@ function draw() {
       const t = Math.min(1, F.chargeT / PING_CHARGE_MAX);
       ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.55, 10 * px1), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t);
       const loud = slumberLoud();   // 眠りの層：起こす強さを越えたら、輪をミミナリの赤に・太く（目黒 中-2）
-      ctx.strokeStyle = rgba(loud ? C.CREATURE : t >= 1 ? C.SHELL_NEAR : wallC, loud ? 0.9 : 0.7); ctx.lineWidth = (loud ? 2.2 : 1.2) * px1; ctx.stroke();
-      if (loud) {
+      // art11（千早 M-1）：鐘のそばで打てる強さ（0.6）に届いたら、輪を金色・太くして「打てる」を知らせる（その間は「起こす」は出ない：堅田さん側で slumberLoud が false）
+      const ready = typeof bellReady === 'function' && bellReady();
+      if (ready) {
+        ctx.strokeStyle = rgba(FCOL.RELIC, 0.3); ctx.lineWidth = 6 * px1; ctx.stroke();
+        ctx.strokeStyle = rgba(mix(FCOL.RELIC, [255, 240, 205], 0.3), 0.95); ctx.lineWidth = 2.6 * px1; ctx.stroke();
+      } else
+      ctx.strokeStyle = rgba(loud ? C.CREATURE : t >= 1 ? C.SHELL_NEAR : wallC, loud ? 0.9 : 0.7), ctx.lineWidth = (loud ? 2.2 : 1.2) * px1, ctx.stroke();
+      if (loud && !ready) {
         ctx.save(); ctx.translate(p.x, p.y + Math.max(1.2, 26 * px1)); ctx.scale(px1, px1);
         ctx.globalCompositeOperation = 'source-over';
         ctx.font = `700 12px ${FONT_GOTHIC}`; ctx.textAlign = 'center'; ctx.fillStyle = rgba(C.CREATURE, 0.9); ctx.fillText('起こす', 0, 0);
@@ -1720,6 +2360,13 @@ function draw() {
       gq.addColorStop(0, 'rgba(0,0,0,0)'); gq.addColorStop(1, `rgba(0,0,0,${look.vig})`);
       ctx.fillStyle = gq; ctx.fillRect(0, 0, W, H);
     }
+    // 還らず（art10。design8 3章）：画面の色が深さにつれて褪せる（彩度 40層 −10% → 70層 −40%。動かないので calm でも残す）
+    if (def.band === 'kaerazu') {
+      const fadeK = 0.1 + 0.3 * Math.max(0, Math.min(1, (def.depth - 40) / 30));
+      ctx.save(); ctx.globalCompositeOperation = 'saturation';
+      ctx.fillStyle = `rgba(128,128,128,${fadeK})`; ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
     drawVoiceLoss();   // 声を喰われた（ウツロ）
     // 追跡中だけ、ふちにごく弱い赤のにごり（ゆっくり。色はミミナリの既存の色）
     if (uneasyChase * uneasy > 0.02) {
@@ -1755,6 +2402,7 @@ function draw() {
 }
 
 function drawTexts() {
+  if (F.finale > 0) return;   // 一枚の絵の間は、ヒントもできごとの文も出さない（目黒 軽微5）
   const def = F.def;
   const since = now - F.startedAt;
   // 層帯が変わる層（4・7・10層）：階層名の上に帯の名前を一回り大きく「― 深淵 ―」（3秒、詩より0.5秒先に出す。DESIGN 7-8）
@@ -1782,7 +2430,7 @@ function drawTexts() {
     ctx.fillStyle = COL.TEXT; ctx.font = `400 ${Math.min(17, W / 22)}px ${FONT_MINCHO}`;
     y += 36; ctx.fillText(def.poem, W / 2, y);
     // 異変の告知：詩の下に1行（15-6・DESIGN 7-7。色と書体は白石が整える）
-    const an = F.anomaly && AN.ANOMALIES[F.anomaly];
+    const an = anomInfo(F.anomaly);
     if (an) { ctx.fillStyle = '#ffb3c0'; ctx.font = `400 ${Math.min(15, W / 25)}px ${FONT_MINCHO}`;
       const parts = an.line.length > 18 ? an.line.split(/(?<=。)/).filter(Boolean) : [an.line];   // 長い一行は句点で2行に（星野 design6）
       // 眠り：起きる強さが伝わる一行を足す（目黒 中-2。言葉は仮、星野さん待ち）
@@ -1812,7 +2460,7 @@ function drawTexts() {
     const a = t < 0.12 ? t / 0.12 : t > 0.7 ? (1 - t) / 0.3 : 1;
     ctx.globalAlpha = Math.max(0, a); ctx.textAlign = 'center'; ctx.fillStyle = f.col;
     ctx.font = `500 ${Math.min(18, W / 22)}px ${FONT_GOTHIC}`;
-    ctx.fillText(f.text, W / 2, H * 0.3 + row * 30); row++;
+    ctx.fillText(f.alt && now < f.alt.until ? f.alt.text : f.text, W / 2, H * 0.3 + row * 30); row++;
   }
   ctx.globalAlpha = 1;
 }
@@ -1823,8 +2471,26 @@ function nh(a, b) { let h = Math.imul(a | 0, 73856093) ^ Math.imul(b | 0, 193496
 // 壁の頂点のずれ（格子の角を岩肌らしく揺らす。当たり判定とずれて見えないよう、最大±0.11セル）
 const WALL_JIT = 0.22;
 let wallJit = WALL_JIT, wallBump = true;   // 層帯で変える（響き堂は真ん中の出し入れをせず、まっすぐな面の角ばった結晶に）
-function wjx(x, y) { return x + (nh(x, y) - 0.5) * wallJit; }
-function wjy(x, y) { return y + (nh(y + 7919, x + 104729) - 0.5) * wallJit; }
+// 大鐘の広間（art10）：wallHall = { x, y, r }（r は広間の縁の半径）のとき、縁の近くの格子の頂点を円の上へ寄せて、
+// 階段状ではなく丸くなめらかな壁に見せる（見た目だけ。当たり判定は格子のまま）。縁から 1.2 セルで元の位置になじませる
+let wallHall = null;
+function hallW(x, y) {
+  if (!wallHall) return 0;
+  const d = Math.hypot(x - wallHall.x, y - wallHall.y);
+  return Math.max(0, 1 - Math.abs(d - wallHall.r) / 1.2);
+}
+function hallPull(v, c, x, y) {
+  const d = Math.hypot(x - wallHall.x, y - wallHall.y) || 1;
+  return c + (v - c) * (wallHall.r / d);
+}
+function wjx(x, y) {
+  const j = x + (nh(x, y) - 0.5) * wallJit, w = hallW(x, y);
+  return w ? j + (hallPull(x, wallHall.x, x, y) - j) * w : j;
+}
+function wjy(x, y) {
+  const j = y + (nh(y + 7919, x + 104729) - 0.5) * wallJit, w = hallW(x, y);
+  return w ? j + (hallPull(y, wallHall.y, x, y) - j) * w : j;
+}
 
 // ---- 層帯ごとの見た目（art4。DESIGN 7-1・7-2。色の組みは floors.js の BANDS から F.def に入る）----
 // bg：背景／tex：壁の質感（smooth 磨かれた岩・crystal 結晶の柱・bleed にじむ肉・stipple 点描）
@@ -1838,6 +2504,12 @@ const BAND_LOOK = {
   // 凪の間（15-7・DESIGN 7-8。art8）：青緑の安心する部屋。敵がいないので不穏さは弱く、四隅も暗くしない。
   // 背景はわずかに青緑へ。漂う粒（灯籠の色 #ffd8a0）を少し多めにして、灯の舞う温かさを出す
   rest: { bg: '#04131a', tex: 'smooth', uneasy: 0.6, vig: 0, jit: WALL_JIT, motes: 52 },
+  // 第3便（design8）：仮の見た目（無明の続き。白石が仕上げる）
+  // 大鐘の間（art10）：わずかに古い青銅の色が差した闇。壁は磨かれた岩（smooth）。鐘の広間の縁（hallR＝cave.js の BELL.ROOM_R 6 の縁）は丸くなめらかに
+  okane: { bg: '#050403', tex: 'smooth', uneasy: 1.4, vig: 0.22, jit: WALL_JIT, motes: 14, hallR: 6.55 },
+  kaneura: { bg: '#030303', tex: 'stipple', uneasy: 1.5, vig: 0.3, jit: WALL_JIT, motes: 12 },
+  utsushimi: { bg: '#020203', tex: 'stipple', uneasy: 1.6, vig: 0.32, jit: WALL_JIT, motes: 10 },
+  kaerazu: { bg: '#020202', tex: 'stipple', uneasy: 1.7, vig: 0.35, jit: WALL_JIT, motes: 8 },
 };
 function bandLook() { return (F && BAND_LOOK[F.def.band]) || BAND_LOOK.asase; }
 // その層の壁の色（無明だけ、深さで少しずつ暗くする）
@@ -2052,7 +2724,9 @@ function drawKodama(p, px1) {
   const fx = Math.cos(p.face), fy = Math.sin(p.face);
   kodLook[0] += (fx - kodLook[0]) * 0.12; kodLook[1] += (fy - kodLook[1]) * 0.12;
   // まばたき：約3.7秒ごとに0.13秒。ときどき2回続ける
-  const bc = now % 3.7, blink = bc < 0.13 || (Math.floor(now / 3.7) % 3 === 1 && bc > 0.25 && bc < 0.37) ? 1 : 0;
+  let bc = now % 3.7, blink = bc < 0.13 || (Math.floor(now / 3.7) % 3 === 1 && bc > 0.25 && bc < 0.37) ? 1 : 0;
+  // 写し身から（art10。design8 3章）：ときどき、閉じたまま長くなる（約18秒に1回、0.9秒。calm でも残す）
+  if (F && F.def && (F.def.band === 'utsushimi' || F.def.band === 'kaerazu') && Math.floor(now / 3.7) % 5 === 3 && bc < 0.9) blink = 1;
   kodamaBody(x, y + Math.sin(now * 2.1) * 0.03, r, { I, look: kodLook, sp, hush: kodHush, low, blink, px1, fear });
 }
 
@@ -2317,7 +2991,23 @@ function drawCracks(x0, x1, y0, y1, life, full, px1) {
   ctx.globalCompositeOperation = gco;
 }
 
-// 遺り鈴の形：小さな釣鐘（丸い肩、裾がひらく）と吊り手の輪。鳴り貝・灯籠・石とかぶらない形
+// 鈴（すず）の形（art10）：コダマの鈴の記号。丸い胴と上の吊り輪。遺り鈴もこの形（design9 案1：先に潜った誰かも、コダマだった）。
+// 釣鐘（bellPath：大鐘・釣鐘の印）とは「丸い／裾がひらく」で見分ける。x,y が中心、R は大きさ
+function suzuPath(x, y, R) {
+  const cy = y + R * 0.12, r = R * 0.62;
+  ctx.beginPath(); ctx.arc(x, cy, r, 0, Math.PI * 2);
+  ctx.moveTo(x + R * 0.15, y - R * 0.66); ctx.arc(x, y - R * 0.66, R * 0.15, 0, Math.PI * 2);
+}
+// 鈴の筋：胴の帯と、下の半分の横向きの口（両端に小さな穴）
+function suzuDetail(x, y, R) {
+  const cy = y + R * 0.12;
+  ctx.beginPath();
+  ctx.moveTo(x - R * 0.6, cy - R * 0.06); ctx.quadraticCurveTo(x, cy + R * 0.08, x + R * 0.6, cy - R * 0.06);
+  ctx.moveTo(x - R * 0.3, cy + R * 0.34); ctx.lineTo(x + R * 0.3, cy + R * 0.34);
+  ctx.moveTo(x - R * 0.3 + R * 0.06, cy + R * 0.34); ctx.arc(x - R * 0.3, cy + R * 0.34, R * 0.06, 0, Math.PI * 2);
+  ctx.moveTo(x + R * 0.3 + R * 0.06, cy + R * 0.34); ctx.arc(x + R * 0.3, cy + R * 0.34, R * 0.06, 0, Math.PI * 2);
+}
+// 釣鐘の形：丸い肩、裾がひらく、吊り手の輪。大鐘・釣鐘の印（HUD・結果）に使う
 function bellPath(x, y, R) {
   ctx.beginPath();
   ctx.moveTo(x - R * 0.72, y + R * 0.55);
@@ -2540,10 +3230,10 @@ function drawMutedRing(p, px1) {
   ctx.setLineDash([0.001, 4 * px1]);
   ctx.beginPath(); ctx.arc(p.x, p.y, r0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left);
   ctx.strokeStyle = `rgba(200,184,216,${0.75 * fadeIn})`; ctx.lineWidth = 2 * px1; ctx.stroke();
-  // 中抜きの鈴（声が出ない印）
+  // 中抜きの鈴（声が出ない印。art10：コダマの鈴の形＝丸い鈴に）
   const bs = Math.max(0.42, 11 * px1), bx = p.x, by = p.y - r0 - bs * 1.05 + Math.sin(now * 1.5) * 0.03;
   ctx.setLineDash([2 * px1, 2 * px1]);
-  bellPath(bx, by, bs);
+  suzuPath(bx, by, bs);
   ctx.strokeStyle = `rgba(214,200,230,${0.9 * fadeIn})`; ctx.lineWidth = 1.3 * px1; ctx.stroke();
   ctx.setLineDash([]);
 }
@@ -2594,7 +3284,7 @@ function drawRestLamp(x, y, px1) {
 }
 // 凪の間：浮上の口（縦穴の上の水面から差す光。光の筋が上へ昇っていく）
 function drawSurfaceExit(x, y, px1) {
-  if (F.lamp.got) drawRestAmbience(px1);   // 灯籠を取った後も部屋の空気は残す（灯籠側で描けないため）
+  if (F.lamp && F.lamp.got) drawRestAmbience(px1);   // 灯籠を取った後も部屋の空気は残す（灯籠側で描けないため）
   const top = y - 1.6, bot = y + 5.5;
   // 上から差す光の柱（3本。ゆっくり揺れる）
   for (let k = 0; k < 3; k++) {
@@ -2669,24 +3359,140 @@ function drawRelic(x, y, a, px1, ans, near) {
   ctx.globalCompositeOperation = 'lighter';
   soft(softSprite(...FCOL.RELIC), x, y, R * (2 + 1.4 * ans), (0.13 + 0.32 * ans) * a);
   const col = ans > 0.05 ? mix(FCOL.RELIC, [255, 238, 205], 0.35 * ans) : FCOL.RELIC;
-  bellPath(x, y, R);
+  // art10：遺り鈴はコダマの鈴と同じ形（丸い胴と吊り輪）。色は COL_RELIC のまま。ゆっくり小さく揺れる（吊られている）
+  const sw = Math.sin(now * 1.1 + x) * 0.08;
+  ctx.save(); ctx.translate(x, y - R * 0.66); ctx.rotate(sw); ctx.translate(-x, -(y - R * 0.66));
+  suzuPath(x, y, R);
   ctx.fillStyle = rgba(FCOL.RELIC, (0.12 + 0.28 * ans) * a); ctx.fill();
   ctx.lineJoin = 'round'; ctx.lineWidth = (1.1 + 0.5 * ans) * px1; ctx.strokeStyle = rgba(col, a); ctx.stroke();
-  // 胴の帯と、欠けた縁（古い鈴）
-  ctx.beginPath();
-  ctx.moveTo(x - R * 0.47, y + R * 0.1); ctx.lineTo(x + R * 0.47, y + R * 0.1);
-  ctx.moveTo(x - R * 0.5, y + R * 0.3); ctx.lineTo(x - R * 0.12, y + R * 0.3); ctx.moveTo(x + R * 0.05, y + R * 0.3); ctx.lineTo(x + R * 0.5, y + R * 0.3);
-  ctx.strokeStyle = rgba(FCOL.RELIC, 0.45 * a); ctx.lineWidth = 0.8 * px1; ctx.stroke();
-  // 中の玉（ゆっくり揺れる）
-  const sw = Math.sin(now * 1.3 + x) * R * 0.09;
-  ctx.beginPath(); ctx.arc(x + sw, y + R * 0.72, R * 0.12, 0, Math.PI * 2); ctx.fillStyle = rgba(col, 0.85 * a); ctx.fill();
-  // 答えた瞬間：釣鐘の形の光が1つ広がる
+  // 胴の帯と口
+  suzuDetail(x, y, R);
+  ctx.strokeStyle = rgba(FCOL.RELIC, 0.55 * a); ctx.lineWidth = 0.8 * px1; ctx.stroke();
+  // 胴の照り（左上の小さな光）
+  ctx.beginPath(); ctx.arc(x - R * 0.22, y - R * 0.12, R * 0.09, 0, Math.PI * 2); ctx.fillStyle = rgba(col, 0.7 * a); ctx.fill();
+  ctx.restore();
+  // 答えた瞬間：鈴の丸い形の光が1つ広がる
   const ra = now - F.relic.revealAt;
-  if (ra >= 0 && ra < 1.0) { bellPath(x, y, R * (1.05 + ra * 1.6)); ctx.strokeStyle = rgba(FCOL.RELIC, 0.4 * (1 - ra)); ctx.lineWidth = 1 * px1; ctx.stroke(); }
-  if (near) { bellPath(x, y - R * 0.04, R * (1.22 + 0.05 * Math.sin(now * 3))); ctx.strokeStyle = rgba(FCOL.RELIC, 0.55 * a); ctx.lineWidth = 1 * px1; ctx.stroke(); }
+  if (ra >= 0 && ra < 1.0) { suzuPath(x, y, R * (1.05 + ra * 1.6)); ctx.strokeStyle = rgba(FCOL.RELIC, 0.4 * (1 - ra)); ctx.lineWidth = 1 * px1; ctx.stroke(); }
+  if (near) { suzuPath(x, y - R * 0.04, R * (1.22 + 0.05 * Math.sin(now * 3))); ctx.strokeStyle = rgba(FCOL.RELIC, 0.55 * a); ctx.lineWidth = 1 * px1; ctx.stroke(); }
   ctx.lineJoin = 'miter';
   ctx.globalCompositeOperation = gco;
 }
+
+// ==== 大鐘の間の見た目（白石 art10。判定や数値には触れない） ====
+// 大鐘：梵鐘の形（bellPath を大きく）。上の梁から吊られ、袈裟襷の帯（横3本・縦2本）、上の段に乳（小さな粒の並び）、
+// 下の段に撞座（丸い座）。まだ鳴らしていない間は、そばに来ると「ここで打つ」点線の輪（打てる距離 BELL_STRIKE_R）。
+// 鳴った後8秒は、鐘の形の光がゆっくり外へ3重にひろがる（震えの余韻。点滅しない。calm では弱く）
+function drawBigBell(b, a, px1) {
+  const x = b.x, y = b.y, R = 2.2, gco = ctx.globalCompositeOperation;
+  // art11（千早 L-1）：コダマが鐘の胴に重なったら、鐘を透かしてコダマ・溜めの輪が見えるように（床の円や波はそのまま）
+  if (F.p) { const pd = Math.hypot(F.p.x - x, F.p.y - y); if (pd < R * 1.2) a *= 0.3 + 0.7 * Math.max(0, Math.min(1, (pd - R * 0.4) / (R * 0.8))); }
+  ctx.globalCompositeOperation = 'lighter';
+  const ta = now - b.rungAt, rv = b.rung && ta >= 0 && ta < 8 ? 1 - ta / 8 : 0, k = settings.calm ? 0.6 : 1;
+  const col = mix(FCOL.RELIC, [255, 240, 205], 0.45 * rv);
+  soft(softSprite(...FCOL.RELIC), x, y, R * (2.2 + 1.2 * rv), (0.12 + 0.35 * rv * k) * a); ctx.globalAlpha = 1;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  // 広間の床に刻まれた二重の円（ここが鐘の間だと分かる。ほかの層には無い形）
+  for (const [rr, al] of [[BELL_STRIKE_R + 4.3, 0.1], [BELL_STRIKE_R + 4.6, 0.06]]) {
+    ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(FCOL.RELIC, al * a * (1 + rv)); ctx.lineWidth = 1 * px1; ctx.stroke();
+  }
+  // 梁と吊り紐
+  ctx.beginPath();
+  ctx.moveTo(x, y - R * 1.06); ctx.lineTo(x, y - R * 1.75);
+  ctx.moveTo(x - R * 0.9, y - R * 1.75); ctx.lineTo(x + R * 0.9, y - R * 1.75);
+  ctx.strokeStyle = rgba(FCOL.RELIC, 0.45 * a); ctx.lineWidth = 1.4 * px1; ctx.stroke();
+  // 胴
+  bellPath(x, y, R);
+  ctx.fillStyle = rgba(FCOL.RELIC, (0.1 + 0.2 * rv) * a); ctx.fill();
+  ctx.strokeStyle = rgba(col, 0.95 * a); ctx.lineWidth = 2.2 * px1; ctx.stroke();
+  // 袈裟襷：横の帯3本と、縦の帯2本
+  ctx.beginPath();
+  for (const [yy, hw] of [[-0.5, 0.42], [0.2, 0.5], [0.4, 0.62]]) { ctx.moveTo(x - R * hw, y + R * yy); ctx.lineTo(x + R * hw, y + R * yy); }
+  ctx.moveTo(x - R * 0.13, y - R * 0.5); ctx.lineTo(x - R * 0.13, y + R * 0.2);
+  ctx.moveTo(x + R * 0.13, y - R * 0.5); ctx.lineTo(x + R * 0.13, y + R * 0.2);
+  ctx.strokeStyle = rgba(col, 0.5 * a); ctx.lineWidth = 1 * px1; ctx.stroke();
+  // 乳（左右に3×3の小さな粒）と撞座（下の段の丸い座）
+  ctx.fillStyle = rgba(col, 0.6 * a);
+  for (const sx of [-1, 1]) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    ctx.beginPath(); ctx.arc(x + sx * R * (0.21 + 0.075 * i), y - R * (0.4 - 0.11 * j), Math.max(0.035, 1.2 * px1), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.beginPath(); ctx.arc(x - R * 0.3, y + R * 0.3, R * 0.07, 0, Math.PI * 2); ctx.moveTo(x + R * 0.37, y + R * 0.3); ctx.arc(x + R * 0.3, y + R * 0.3, R * 0.07, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(col, 0.55 * a); ctx.stroke();
+  // まだ鳴らしていない：そばに来たら「ここで打つ」点線の輪（打てる距離）
+  if (!b.rung && F.p) {
+    const d = Math.hypot(F.p.x - x, F.p.y - y), na = Math.max(0, Math.min(1, 1 - (d - BELL_STRIKE_R) / 4));
+    if (na > 0) {
+      ctx.setLineDash([2 * px1, 5 * px1]);
+      ctx.beginPath(); ctx.arc(x, y, BELL_STRIKE_R, 0, Math.PI * 2);
+      ctx.strokeStyle = rgba(FCOL.RELIC, (d <= BELL_STRIKE_R ? 0.6 : 0.3) * na * a); ctx.lineWidth = 1.4 * px1; ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+  // 鳴った後：鐘の形の光が3重にゆっくりひろがって消える（2.4秒ごと。8秒で静まる）
+  if (rv > 0) {
+    for (let i = 0; i < 3; i++) {
+      const ph = ((now - b.rungAt) / 2.4 + i / 3) % 1;
+      bellPath(x, y, R * (1.05 + 0.9 * ph));
+      ctx.strokeStyle = rgba(FCOL.RELIC, 0.28 * rv * k * (1 - ph)); ctx.lineWidth = 1.2 * px1; ctx.stroke();
+    }
+  }
+  ctx.lineJoin = 'miter'; ctx.lineCap = 'butt';
+  ctx.globalCompositeOperation = gco;
+}
+// 鐘の波：打った瞬間から BELL_WAVE_TIME 秒で層全体へひろがる、幅の広いやわらかな光の帯。4秒でゆっくり消える（点滅しない。calm で明るさ ×0.6）
+function drawBellWave(b, px1) {
+  const t = now - b.rungAt;
+  if (!b.rung || t < 0 || t > BELL_GLOW_TIME) return;
+  const maxR = Math.hypot(F.cave.w, F.cave.h), k = settings.calm ? 0.6 : 1;
+  const r = Math.min(maxR, t / BELL_WAVE_TIME * maxR), f = 1 - t / BELL_GLOW_TIME;
+  const gco = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.beginPath(); ctx.arc(b.x, b.y, Math.max(0.1, r), 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(FCOL.RELIC, 0.07 * f * k); ctx.lineWidth = Math.max(0.5, 2.5 + r * 0.06); ctx.stroke();
+  ctx.strokeStyle = rgba(mix(FCOL.RELIC, [255, 240, 205], 0.4), 0.3 * f * k); ctx.lineWidth = 1.6 * px1; ctx.stroke();
+  // 波の内側を、ごく淡く金色に満たす（鐘の音が洞窟に満ちている。ゆっくり引く）
+  if (r > 1) {
+    const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, r);
+    g.addColorStop(0, rgba(FCOL.RELIC, 0.05 * f * k)); g.addColorStop(1, rgba(FCOL.RELIC, 0.015 * f * k));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = gco;
+}
+// 鐘の残り音：体から漏れる金の輪。6つの弧が残りの回数（使った分は暗く）。次の音へ向けて体の金がゆっくり満ち、
+// 音が漏れる瞬間の輪はルール側の F.rings（ここでは描かない）。苔の上では漏れないので、全体をごく淡く
+function drawBellResidue(p, px1) {
+  const R = F.bellRes, N = Math.round(BELL_RES_LEN / BELL_RES_EVERY), left = R.left;
+  const ph = Math.max(0, Math.min(1, 1 - (R.next - now) / BELL_RES_EVERY));
+  const m = inMoss(p.x, p.y) ? 0.3 : 1, gco = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'lighter';
+  soft(softSprite(...FCOL.RELIC), p.x, p.y, BELL_RES_RING * 1.2, (0.06 + 0.12 * (0.5 - 0.5 * Math.cos(ph * Math.PI * 2))) * m); ctx.globalAlpha = 1;
+  ctx.lineCap = 'round';
+  // art11（千早 L-2）：残りの弧だけを太く（2.6px）描き、使った弧は消す（スマホでも数が読めるように）。回転はやめて上から時計回りに並べる
+  const gap = 0.2, rot = -Math.PI / 2;
+  for (let i = 0; i < Math.min(N, left); i++) {
+    const a0 = rot + i / N * Math.PI * 2 + gap, a1 = rot + (i + 1) / N * Math.PI * 2 - gap;
+    ctx.beginPath(); ctx.arc(p.x, p.y, BELL_RES_RING, a0, a1);
+    ctx.strokeStyle = rgba(FCOL.RELIC, 0.18 * m); ctx.lineWidth = 6 * px1; ctx.stroke();
+    ctx.strokeStyle = rgba(FCOL.RELIC, 0.75 * m); ctx.lineWidth = 2.6 * px1; ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+  ctx.globalCompositeOperation = gco;
+}
+// HUD の釣鐘の記号（大鐘の欄・釣鐘の印）：釣鐘の形に、帯の線を2本。filled で塗る
+function hudBellIcon(x, y, s, filled, alpha = 0.9) {
+  bellPath(x, y, s); ctx.lineWidth = 1.2; ctx.lineJoin = 'round';
+  if (filled) { ctx.fillStyle = rgba(FCOL.RELIC, alpha); ctx.fill(); } else { ctx.strokeStyle = rgba(FCOL.RELIC, alpha * 0.7); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(x - s * 0.44, y - s * 0.3); ctx.lineTo(x + s * 0.44, y - s * 0.3); ctx.moveTo(x - s * 0.5, y + s * 0.25); ctx.lineTo(x + s * 0.5, y + s * 0.25);
+  ctx.strokeStyle = filled ? 'rgba(5,7,15,0.55)' : rgba(FCOL.RELIC, alpha * 0.45); ctx.lineWidth = 1; ctx.stroke();
+  ctx.lineJoin = 'miter';
+}
+// HUD の鈴の記号（遺り鈴を持っている間）：コダマの鈴と同じ丸い鈴
+function hudSuzuIcon(x, y, s) {
+  suzuPath(x, y, s); ctx.fillStyle = rgba(FCOL.RELIC, 0.3); ctx.fill(); ctx.strokeStyle = rgba(FCOL.RELIC, 0.95); ctx.lineWidth = 1.1; ctx.stroke();
+  suzuDetail(x, y, s); ctx.strokeStyle = rgba(FCOL.RELIC, 0.8); ctx.lineWidth = 1; ctx.stroke();
+}
+// ==== ここまで（大鐘の間の見た目） ====
 
 // 涙のしずく
 function tearPath(x, y, s) {
@@ -2821,9 +3627,16 @@ function drawHUD() {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left'; ctx.font = `600 16px ${FONT_MINCHO}`; ctx.fillStyle = '#ffffff';
   ctx.shadowColor = F.def.band === 'asase' ? COL.TRAIL : bandWall(F.def); ctx.shadowBlur = 8;
-  const hudName = F.def.rest ? F.def.name : `第${F.def.num}層　${F.def.name}`;
+  const hudName = F.def.rest ? F.def.name : `第${glitchOn('blank') ? '　'.repeat(String(F.def.num).length) : F.def.num}層　${F.def.name}`;   // 50層から：ときどき数字が空白（design8 3章）
   ctx.fillText(hudName, left, top + 6);
   ctx.shadowBlur = 0;
+  // 釣鐘の印（20層を越えた）：層の表示の横に小さな釣鐘。金に塗り、ほのかな光を添える（design8 1-5。art10）
+  if (run.bellMark) {
+    const mx = left + ctx.measureText(hudName).width + 14;
+    ctx.shadowColor = rgba(FCOL.RELIC, 0.8); ctx.shadowBlur = 6;
+    hudBellIcon(mx, top + 6, 13, true, 0.95);
+    ctx.shadowBlur = 0;
+  }
   const bw = Math.min(180, W * 0.36), by = top + 24;
   const r = Math.max(0, F.breath / F.breathMax);
   // 息：細い光の糸。端に小さな泡の粒。少ないときは橙でゆっくり明滅
@@ -2853,7 +3666,8 @@ function drawHUD() {
     for (let j = 0; j < 6; j++) { const a = Math.PI / 6 + j * Math.PI / 3; const xx = x + Math.cos(a) * 6.5, yy = y + Math.sin(a) * 9; j ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); }
     ctx.closePath();
     if (k < run.lanterns) {
-      const fl = 0.85 + 0.1 * Math.sin(now * 3.1 + k * 2) + 0.05 * Math.sin(now * 7.7 + k);
+      // 灯喰いが近い間、最後の灯籠の火がゆっくり暗くなる（点滅ではない。輪郭は残すので数は読める。design8 2-3）
+      const fl = (0.85 + 0.1 * Math.sin(now * 3.1 + k * 2) + 0.05 * Math.sin(now * 7.7 + k)) * (k === run.lanterns - 1 && F.deep ? 1 - 0.8 * F.deep.coldT : 1);
       const lg = ctx.createRadialGradient(x, y + 1, 0, x, y + 1, 9);
       lg.addColorStop(0, rgba(C.LANTERN, 0.35 * fl)); lg.addColorStop(1, rgba(C.LANTERN, 0));
       ctx.fillStyle = lg; ctx.fill();
@@ -2867,7 +3681,7 @@ function drawHUD() {
   const sy = top + 32;
   // 鳴り貝：ホタテ形の記号を3つ（拾った分を金色に。DESIGN 4-4）。泣き貝を持っている間は、その1つを月色の巻き貝に。鳴く0.6秒前から震える
   const warn = FX.weepWarn(F, F.hush);
-  for (let k = 0; k < (F.rest ? 0 : 3); k++) {   // 凪の間には鳴り貝が無いので出さない
+  for (let k = 0; k < (F.rest || F.bell ? 0 : 3); k++) {   // 凪の間・大鐘の間には鳴り貝が無いので出さない
     const isWeep = F.weep && k === F.weepSlot;
     const jx = isWeep ? Math.sin(now * 53) * 1.6 * warn : 0;
     const x = right - 8 - (2 - k) * 20 + jx;
@@ -2885,17 +3699,34 @@ function drawHUD() {
     ctx.lineJoin = 'miter';
   }
   ctx.fillStyle = COL.TEXT;
-  if (!F.rest) ctx.fillText('鳴り貝', right - 60, sy);
+  if (F.bell) {
+    // 大鐘の間：貝の欄は「大鐘」の記号1つ（鳴らしたら金色に。design8 1-1）
+    hudBellIcon(right - 8, sy, 13, F.bell.rung);   // art10：まだ＝輪郭だけ、鳴らした＝金に塗る
+    ctx.fillStyle = COL.TEXT; ctx.fillText('大鐘', right - 24, sy);
+  } else if (!F.rest) ctx.fillText('鳴り貝', right - 60, sy);
   let ry = sy + 24;
-  if (F.idx >= 1) { ctx.fillText(`鳴り石　×${run.stones}`, right, ry); ry += 24; }
-  // 遺り鈴（持っている間。その階層の底門を抜けるまで。釣鐘の記号を1つ）
+  if (F.idx >= 1) { ctx.fillText(`${glitchOn('char') ? '鳴り右' : '鳴り石'}　×${run.stones}`, right, ry); ry += 24; }   // 写し身から：ごくまれに一文字違う（3章）
+  // 余韻の目盛り（文字なし）：輪が上から満ちていく（design8 2-1。art11 で釣鐘から輪に）
+  if (F.yoin) {
+    // art11（千早 L-3）：釣鐘の形は大鐘と釣鐘の印だけに使うので、目盛りは時計のように上から満ちていく輪に。
+    // 余韻が来た直後の2秒（鈴が聞かれない間）は、輪全体がやわらかく明るい（点滅しない）
+    const Y = F.yoin, f = Math.max(0, Math.min(1, 1 - (Y.next - now) / Y.every)), bx = right - 9, R = 8;
+    const mask = Math.max(0, 1 - (now - Y.at) / YOIN_MASK);
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(bx, ry, R, 0, Math.PI * 2); ctx.strokeStyle = rgba(FCOL.RELIC, 0.22 + 0.5 * mask); ctx.lineWidth = 2; ctx.stroke();
+    if (f > 0.01) { ctx.beginPath(); ctx.arc(bx, ry, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * f); ctx.strokeStyle = rgba(FCOL.RELIC, 0.85); ctx.lineWidth = 3; ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(bx, ry, 2 + 1.5 * mask, 0, Math.PI * 2); ctx.fillStyle = rgba(FCOL.RELIC, 0.35 + 0.5 * mask); ctx.fill();
+    ctx.lineCap = 'butt';
+    ry += 24;
+  }
+  // 遺り鈴（持っている間。その階層の底門を抜けるまで。丸い鈴の記号を1つ＝釣鐘の印と見分ける。art10）
   if (F.relic && F.relic.got) {
-    bellPath(right - 6, ry, 11); ctx.fillStyle = rgba(FCOL.RELIC, 0.3); ctx.fill(); ctx.strokeStyle = rgba(FCOL.RELIC, 0.95); ctx.lineWidth = 1.1; ctx.stroke();
+    hudSuzuIcon(right - 6, ry, 12);
     ctx.fillStyle = COL.TEXT; ctx.fillText(FEAT_TEXT.resRelic, right - 18, ry);
     ry += 24;
   }
   // 異変の名前：右上に小さく「異変　眠り」（DESIGN 7-7。告知が消えたあとも出し続ける。千早 M-1）
-  const an = F.anomaly && AN.ANOMALIES[F.anomaly];
+  const an = anomInfo(F.anomaly);
   if (an) {
     ctx.font = `400 12px ${FONT_MINCHO}`;
     ctx.fillStyle = rgba(mix(hex(bandWall(F.def)), [255, 255, 255], 0.45), 0.85);
@@ -2912,7 +3743,8 @@ function drawTouch() {
   const muted = now < F.muteUntil;   // 声を喰われている間は中抜き（輪だけ。DESIGN 7-5）
   if (!muted) { ctx.fillStyle = rgba(bwc, 0.06 + 0.15 * t); ctx.fill(); }
   ctx.strokeStyle = rgba(bwc, muted ? 0.3 : 0.6); ctx.lineWidth = 1; if (muted) ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
-  if (t > 0) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t); ctx.strokeStyle = rgba(chargeRingCol(t), 0.9); ctx.lineWidth = 3; ctx.stroke(); }
+  // art11（千早 M-1）：スマホでは指で自分の輪が隠れるので、鈴ボタンの輪も「打てる」で金色・太く
+  if (t > 0) { const rdy = bellReady(); ctx.beginPath(); ctx.arc(b.x, b.y, b.r + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t); ctx.strokeStyle = rdy ? rgba(FCOL.RELIC, 0.95) : rgba(chargeRingCol(t), 0.9); ctx.lineWidth = rdy ? 4.5 : 3; ctx.stroke(); }
   // 声を喰われている間：残り時間の弧（時計回りに減る）。千早 M-3
   if (muted) {
     const left = Math.max(0, (F.muteUntil - now) / UTSURO.UTSURO_VOICE_LOSS);
@@ -2921,7 +3753,9 @@ function drawTouch() {
   }
   ctx.fillStyle = muted ? 'rgba(216,230,245,0.3)' : COL.TEXT;   // 「鈴」の文字も薄く
   ctx.font = `600 ${Math.round(b.r * 0.42)}px ${FONT_MINCHO}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('鈴', b.x, b.y); ctx.textBaseline = 'alphabetic';
+  ctx.fillText('鈴', b.x, b.y + b.r * 0.08); ctx.textBaseline = 'alphabetic';
+  // コダマの鈴の記号（丸い鈴。遺り鈴と同じ形。art10）を文字の上に小さく
+  suzuPath(b.x, b.y - b.r * 0.5, b.r * 0.2); ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; if (muted) ctx.setLineDash([2, 2]); ctx.stroke(); ctx.setLineDash([]);
   if (stick.id !== null) {
     ctx.beginPath(); ctx.arc(stick.ox, stick.oy, 60, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(216,230,245,0.25)'; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.beginPath(); ctx.arc(stick.ox, stick.oy, 60 * STICK_HUSH_THRESHOLD, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(216,230,245,0.1)'; ctx.stroke();

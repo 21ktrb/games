@@ -5,6 +5,8 @@ import { WATER, MOSS } from './cave.js';
 
 // ---------- 数値（TUNING.md 12〜14章） ----------
 export const FEAT = {
+  // 第3便（design8）の恵み：鐘の欠片（余韻の間隔 −6秒）・影送り（似姿の遅れ +8秒）・帰り道の灯（浮上で灯籠を1つ多く数える）
+  BOON_YOIN_MINUS: 6, BOON_SHADOW_DELAY: 8, BOON_HOME_LANTERN: 1,
   // 12. 割れ壁
   CRACK_BREAK_STRENGTH: 0.75,     // コダマの鈴だけ。これ以上で、割れ壁に接する水のセルがBFSで radius 以内なら崩れる
   CRACK_BREAK_DELAY_EXTRA: 0.15,  // 波が届いてから崩れるまでの一呼吸（秒）
@@ -87,6 +89,10 @@ export const BOONS = [
   { id: 'clearear', name: '澄んだ耳', desc: '耳の姿が長く見える。けれど、気づかれる前ぶれは見えない。', tier: 2 },
   { id: 'shadowstitch', name: '影縫い', desc: '光を喰うものが、鈍くなる。', tier: 3 },   // ウツロ（第2便）が入ったので選択肢に出す（7層から）
   { id: 'greed', name: '欲の鈴', desc: 'これから抜ける層の点が増える。息は短くなる。', tier: 3 },
+  // 第3便（design8 2章）：その段の層でだけ札に出る（minDepth〜maxDepth＝これから入る層）。札の一行は星野 design10
+  { id: 'bellshard', name: '鐘の欠片', desc: '余韻が、早く来る。', tier: 3, minDepth: 21, maxDepth: 39 },
+  { id: 'shadowsend', name: '影送り', desc: '後ろのものが、遅れてくる。', tier: 2, minDepth: 30 },
+  { id: 'homelight', name: '帰り道の灯', desc: '帰り道を、灯が待っている。', tier: 2, minDepth: 40 },
 ];
 // 埋め草：出せる恵みが足りないときだけ（何度でも）
 export const FILLER_BOON = { id: 'breath_gift', name: '息の泡', desc: '息を満たす。少しだけ点も。', tier: 0, filler: true };
@@ -119,13 +125,17 @@ export function boonMods(boons = []) {
     utsuroEat: has('shadowstitch') ? FEAT.BOON_UTSURO_EAT_MULT : 1,
     utsuroSpeed: has('shadowstitch') ? FEAT.BOON_UTSURO_SPEED_MULT : 1,
     scoreMult: 1 + (has('greed') ? FEAT.BOON_SCORE_MULT_ADD : 0),
+    yoinMinus: has('bellshard') ? FEAT.BOON_YOIN_MINUS : 0,
+    shadowDelay: has('shadowsend') ? FEAT.BOON_SHADOW_DELAY : 0,
+    homeLantern: has('homelight') ? FEAT.BOON_HOME_LANTERN : 0,
   };
 }
 
 // 選べる恵み：解禁された段（depth＝これから入る層。4層から★★、7層から★★★）、重ね可は2回まで、それ以外は1回
 export function boonPool(owned, depth) {
   const maxTier = depth >= 7 ? 3 : depth >= 4 ? 2 : 1;
-  return BOONS.filter(b => b.ready !== false && b.tier <= maxTier && boonCount(owned, b.id) < (b.stack ? FEAT.BOON_STACK_MAX : 1));
+  return BOONS.filter(b => b.ready !== false && b.tier <= maxTier && !(b.minDepth && depth < b.minDepth) && !(b.maxDepth && depth > b.maxDepth)
+    && boonCount(owned, b.id) < (b.stack ? FEAT.BOON_STACK_MAX : 1));
 }
 // count 個（既定 BOON_CHOICES）。足りない枠は埋め草（rng は 0〜1 を返す関数。seed から作ったもの）
 export function pickBoonChoices(owned, rng, depth = 1, count = FEAT.BOON_CHOICES) {

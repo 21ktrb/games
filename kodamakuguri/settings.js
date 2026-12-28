@@ -3,27 +3,30 @@
 // main.js から使うもの
 //   import { settings, markSeen } from './settings.js';
 //   settings.calm      … 「画面のゆれ・点滅を弱める」（true/false）。main.js が描画で読む
-//   markSeen(cat, id)  … 棲むもの・異変・恵みに出会ったときに呼ぶ。cat は 'foe' / 'anomaly' / 'boon'
-//                         id は glossary.js の id（異変＝anomalies.js、恵み＝features.js、敵＝miminari／utsuro）
+//   markSeen(cat, id)  … 棲むもの・異変・恵み・隠した用語に出会ったときに呼ぶ。cat は 'foe' / 'anomaly' / 'boon' / 'term'
+//                         id は glossary.js の id（異変＝anomalies.js、恵み＝features.js、敵＝miminari／utsuro、
+//                         用語＝glossary.js で hidden:true の項目。例 markSeen('term', 'oogane')）
 // index.html から使うもの
 //   <button class="btn sub" data-open="settings">設定</button>
 //   <button class="btn sub" data-open="glossary">用語・説明</button>
 //   を開きたいオーバーレイ（#title・#pause など）の中に置くだけ。閉じると、そのオーバーレイに戻る
 //
 // 保存：localStorage の kodamakuguri-v1 の中の settings: {master, music, sfx, mute, calm} と
-//       seen: {foe:[], anomaly:[], boon:[]}。ほかの項目（最深記録など）は読んだまま書き戻すだけで触らない
+//       seen: {foe:[], anomaly:[], boon:[], term:[]}。ほかの項目（最深記録など）は読んだまま書き戻すだけで触らない
 // 音：audio.js（鈴森）の snd.setVolume({master, music, sfx})（0〜1。init 前でも覚えている）・snd.previewSfx()。
 //     消音は master を 0 にして渡す（元の master は settings に残す）。audio.js が無くても動く
 
 const STORE_KEY = 'kodamakuguri-v1';
 const DEFAULTS = { master: 1, music: 1, sfx: 1, mute: false, calm: false };
-const SEEN_CATS = ['foe', 'anomaly', 'boon'];
+const SEEN_CATS = ['foe', 'anomaly', 'boon', 'term'];
 // GLOSSARY の cat（英字の id・日本語の名前のどちらでも）→ seen の入れ物
 const SEEN_KEY = {
   foe: 'foe', '棲むもの': 'foe',
   anomaly: 'anomaly', '異変': 'anomaly',
   boon: 'boon', '恵み': 'boon',
 };
+// 用語（term）は、hidden:true の項目だけ出会うまで伏せる（第3便の用語）。タブ全体は伏せないので SEEN_KEY には入れない
+const TERM_SEEN = { term: 'term', '用語': 'term' };
 
 // ---------- 保存 ----------
 function loadStore() { try { const o = JSON.parse(localStorage.getItem(STORE_KEY)); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } }
@@ -57,7 +60,7 @@ const seen = readSeen();
 // 出会ったものを記録する（同じものは1回だけ）。遊びを止めないように、失敗しても何もしない
 export function markSeen(cat, id) {
   try {
-    const k = SEEN_KEY[cat];
+    const k = SEEN_KEY[cat] || TERM_SEEN[cat];
     if (!k || id == null) return;
     id = String(id);
     if (seen[k].includes(id)) return;
@@ -312,6 +315,8 @@ const fromText = f => f == null || f === '' ? '' : typeof f === 'number' ? `第$
 // 「〇〇_tip」（ウツロのかわし方など）は、もとの〇〇に出会ったら見せる
 // 棲むものは、これまでの最深記録（この版より前の記録も）の層までに出るものなら出会った扱い（QA 目黒 軽微8・千早 L-6）
 // 異変・恵みは出るかどうかが運なので、最深記録では開けない
+// 第3便（20層から先）の棲むものは、最深記録では開かず markSeen だけで開く（QA4 目黒 軽微3。1〜19層の分は今どおり）
+const DEEP_OPEN_MAX = 19;
 function deepest() {
   const st = loadStore(); let d = 0;
   for (const v of Object.values(st.bestDepth && typeof st.bestDepth === 'object' ? st.bestDepth : {})) if (typeof v === 'number') d = Math.max(d, v);
@@ -320,10 +325,12 @@ function deepest() {
 }
 const isTip = e => String(e.id).endsWith('_tip');
 function known(e, sk, deep = 0) {
+  // hidden:true（第3便の用語など）は、markSeen で付いた印だけで開く（どの入れ物に付いていてもよい）
+  if (e.hidden === true) { const id = String(e.id); return SEEN_CATS.some(k => seen[k].includes(id)); }
   if (!sk || e.from == null) return true;
   const id = String(e.id), base = isTip(e) ? id.slice(0, -4) : id;
   if (seen[sk].includes(id) || seen[sk].includes(base)) return true;
-  return sk === 'foe' && typeof e.from === 'number' && deep >= e.from;
+  return sk === 'foe' && typeof e.from === 'number' && e.from <= DEEP_OPEN_MAX && deep >= e.from;
 }
 
 function renderGlossary() {
@@ -383,7 +390,12 @@ function renderDetail(body, e, k) {
     add(e.pc, 'op pc');        // PC とスマホで違う操作は出し分け（body.touch。index.html の .pc/.touch と同じ）
     add(e.touch, 'op touch');
     add(e.text);
-  } else add('まだ出会っていない。深く潜れば、いつか。');
+  } else {
+    // 句ごとに折り返す（「いつ／か。」と1文字だけ次の行に回らないように。QA4 千早 L-8）
+    const p = document.createElement('p'); p.className = 'gl-text';
+    for (const s of ['まだ出会っていない。', '深く潜れば、', 'いつか。']) { const sp = document.createElement('span'); sp.textContent = s; sp.style.cssText = 'display:inline-block;white-space:nowrap'; p.appendChild(sp); }
+    d.appendChild(p);
+  }
   body.appendChild(back); body.appendChild(d);
   $(openId)?.scrollTo?.(0, 0);
 }

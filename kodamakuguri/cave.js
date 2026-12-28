@@ -548,3 +548,99 @@ export function generateRestCave(seed, w = REST_W, h = REST_H) {
     quality: { gateDist: d[Math.floor(gate.y) * w + Math.floor(gate.x)], waterRatio: 0, deadEnds: 0, shellDists: [], cracks: 0, crystals: 0 },
   };
 }
+
+// ---------- 大鐘の間（第二十層。design8 1-1） ----------
+// generateCave で作った洞窟に、入口から通路で 30〜40 セルの所へ丸い広間（半径 BELL_ROOM_R）を掘って大鐘を置く。
+// 底門は鐘から通路でいちばん遠いセル（BELL_GATE_MIN 以上。足りなければ作り直す）。鳴り貝は無い（鍵は鐘）。
+// 気泡：入口〜鐘の道に1つ、鐘〜底門の道に3つ。吸音苔：鐘〜底門の道に BELL_MOSS か所。
+// ミミナリ6：入口〜鐘の側に起きている2体（awake）、鐘〜底門の側に眠る4体。戻り値は generateCave と同じ形 ＋ bell:{x,y}、sleepers:[番号]
+export const BELL = { ROOM_R: 6, DIST: [30, 40], GATE_MIN: 70, MOSS: 4, AWAKE: 2, SLEEP: 4 };
+export function generateBellCave(seed, def) {
+  const base = { ...def, moss: 0, cracks: 0, relic: 0, weeping: 0, crystals: 0, creatures: 0 };
+  let last = null;
+  for (let a = 0; a < 16; a++) {
+    const cv = generateCave((seed + a * 104729) >>> 0, base);
+    if (!cv) continue;
+    const { w, h, grid } = cv;
+    const rng = makeRng((seed ^ 0xbe11 ^ Math.imul(a + 1, 0x9E3779B1)) >>> 0);
+    const ci = o => Math.floor(o.y) * w + Math.floor(o.x);
+    const xy = i => ({ x: i % w + 0.5, y: ((i / w) | 0) + 0.5 });
+    const R = BELL.ROOM_R;
+    let dS = bfsAll(cv, Math.floor(cv.start.x), Math.floor(cv.start.y));
+    const cand = [];
+    for (let i = 0; i < w * h; i++) {
+      const x = i % w, y = (i / w) | 0;
+      if (dS[i] >= BELL.DIST[0] && dS[i] <= BELL.DIST[1] && x >= R + 2 && y >= R + 2 && x < w - R - 2 && y < h - R - 2) cand.push(i);
+    }
+    if (!cand.length) continue;
+    const bi = cand[Math.floor(rng() * cand.length)];
+    const bx = bi % w, by = (bi / w) | 0;
+    // 丸い広間（縁は岩のまま残す）
+    for (let yy = -R; yy <= R; yy++) for (let xx = -R; xx <= R; xx++) {
+      if (xx * xx + yy * yy > R * R + 1) continue;
+      const x = bx + xx, y = by + yy;
+      if (x > 1 && y > 1 && x < w - 2 && y < h - 2) grid[y * w + x] = WATER;
+    }
+    dS = bfsAll(cv, Math.floor(cv.start.x), Math.floor(cv.start.y));
+    const dB = bfsAll(cv, bx, by);
+    // 底門：鐘から通路でいちばん遠い所（入口よりも鐘から遠い側）
+    let gi = -1, gd = -1;
+    for (let i = 0; i < w * h; i++) {
+      if (grid[i] !== WATER || dB[i] < 0) continue;
+      const x = i % w, y = (i / w) | 0;
+      if (x < 3 || y < 3 || x >= w - 3 || y >= h - 3) continue;
+      if (dB[i] > gd && dS[i] >= dB[i]) { gd = dB[i]; gi = i; }
+    }
+    const gate = gi >= 0 ? xy(gi) : cv.gate;
+    const dG = bfsAll(cv, Math.floor(gate.x), Math.floor(gate.y));
+    // 道の上のセル：入口→鐘 / 鐘→底門 の最短路
+    const onPath = (dA, dZ, total, i) => dA[i] >= 0 && dZ[i] >= 0 && dA[i] + dZ[i] <= total + 1;
+    const pathAt = (dA, dZ, total, frac) => {
+      const want = Math.round(total * frac);
+      let best = -1, bd = 1e9;
+      for (let i = 0; i < w * h; i++) {
+        if (grid[i] !== WATER || !onPath(dA, dZ, total, i)) continue;
+        const d = Math.abs(dA[i] - want);
+        if (d < bd) { bd = d; best = i; }
+      }
+      return best;
+    };
+    const sb = dS[bi], bg = dB[gi >= 0 ? gi : ci(gate)];
+    const bubbles = [pathAt(dS, dB, sb, 0.5), pathAt(dB, dG, bg, 0.3), pathAt(dB, dG, bg, 0.55), pathAt(dB, dG, bg, 0.8)].filter(i => i >= 0);
+    // 苔：鐘〜底門の道に（気泡と底門には重ねない）。半径1の小さな島
+    const taken = new Set([...bubbles, gi, bi]);
+    for (let k = 0; k < BELL.MOSS; k++) {
+      const c = pathAt(dB, dG, bg, 0.18 + 0.2 * k);
+      if (c < 0) continue;
+      const cx = c % w, cy = (c / w) | 0;
+      for (let yy = -1; yy <= 1; yy++) for (let xx = -1; xx <= 1; xx++) {
+        const j = (cy + yy) * w + cx + xx;
+        if (grid[j] === WATER && !taken.has(j)) grid[j] = MOSS;
+      }
+    }
+    // 鳴り石：鐘〜底門の道から少し外れた所に3つ
+    const open = [];
+    for (let i = 0; i < w * h; i++) if (grid[i] === WATER && dB[i] > R + 2 && !taken.has(i)) open.push(i);
+    const pick = (list, n, ok) => {
+      const out = [];
+      for (let t = 0; t < 400 && out.length < n && list.length; t++) {
+        const i = list[Math.floor(rng() * list.length)];
+        if (ok(i, out)) out.push(i);
+      }
+      return out;
+    };
+    const far = (i, out, r) => out.every(j => Math.hypot(j % w - i % w, ((j / w) | 0) - ((i / w) | 0)) >= r);
+    const stones = pick(open, def.stonePickups || 3, (i, out) => dS[i] > 12 && far(i, out, 8));
+    // ミミナリ：起きている2体は入口〜鐘の側（入口から12以上）、眠る4体は鐘〜底門の側（鐘からも底門からも10以上）
+    const awake = pick(open, BELL.AWAKE, (i, out) => dS[i] >= 14 && dB[i] < dG[i] && dB[i] > R + 4 && far(i, out, 10));
+    const sleep = pick(open, BELL.SLEEP, (i, out) => dB[i] >= 14 && dG[i] >= 10 && dS[i] > dB[i] && far(i, [...awake, ...out], 10));
+    const res = { ...cv, grid, gate, bell: { x: bx + 0.5, y: by + 0.5 },
+      shells: [], bubbles: bubbles.map(xy), stones: stones.map(xy), creatures: [...awake, ...sleep].map(xy),
+      sleepers: sleep.map((_, k) => awake.length + k), cracks: [], crackMask: null, relic: null, weepShell: -1, crystals: [],
+      quality: { ...cv.quality, gateDist: dS[gi], bellDist: sb, bellToGate: bg } };
+    last = res;
+    if (bg >= BELL.GATE_MIN && awake.length === BELL.AWAKE && sleep.length === BELL.SLEEP && bubbles.length === 4) { res.attempts = a + 1; return res; }
+  }
+  if (last) last.fallback = true;
+  return last;
+}

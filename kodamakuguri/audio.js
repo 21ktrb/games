@@ -20,7 +20,19 @@
 // 公開：export const snd = { init, ping, echoes, charge, shellAnswer, pickup, setLayers, gateOpen,
 //        descend, stoneThrow, stoneLand, creature, caught, breath, bubble, hush, swim, clear, gameOver, ui,
 //        crackBreak, weep, relic, relicAnswer, boonShow, boonPick, biome, crystal, utsuro, utsuroEat, shellSong,
-//        setVolume, getVolume, previewSfx }
+//        setVolume, getVolume, previewSfx,
+//        greatBell, bellResidue, bellResidueEnd, bellHum, yoin, crackedBell, kanemori, nisugata, mimicBell, falseBubble, higui, mirage }
+//   第3便（sound6 / design8）：biome の名前に 'bell'（20層）'kaneura'（21〜29）'utsushimi'（30〜39）'kaerazu'（40〜）を追加。
+//     大鐘の間：greatBell() 打った瞬間（このあと BGM が消えて心音だけ。次の biome/descend で戻る）／bellResidue(onMoss) 残り音1回
+//       ／bellResidueEnd() 残り音の終わり／bellHum(dist01) 遠くの音が鐘に届いた（鳴らずに唸るだけ）
+//       大鐘の基音はコダマの鈴のちょうど3オクターブ下。打った瞬間、鈴と鐘が同じ高さで重なる（design9 案1）
+//     鐘裏：yoin(far) 余韻の鐘（層の中で鳴るたびに少し低く）／crackedBell(pan, dist01) 割れ鐘／kanemori(d01, moving) 毎フレーム
+//       こだまに鐘の倍音が混ざり、振り子の刻みが BGM になる（自動）
+//     写し身：nisugata(d01, pan) 毎フレーム（自分の泳ぎを半拍遅れでなぞる）／mimicBell(pan, dist01) 偽の鈴／falseBubble() 徒泡
+//       鈴がときどき二度鳴り、旋律に半拍遅れの写しがつく（自動）
+//       bubbleLit(pan, delay) 本物の気泡だまりが鈴の光で照らされた（小さな泡2〜3粒。徒泡は鳴らない＝見分け方。QA4）
+//     還らず：higui(d01) 毎フレーム／mirage() 水面の幻。BGM は自分の息と、音の抜けた遠い浅瀬帯の旋律（50層〜二音抜け）。
+//       60層〜はこだまが少し別の高さ（−45セント）で返る（自動）
 //   音量（設定画面用）：setVolume({ master, music, sfx }) 値は 0〜1（スライダーの値そのまま。省いた項目は変えない）。
 //     中で v*v の曲線にかけ、なめらかに移す。getVolume() → { master, music, sfx }（渡された 0〜1 の値）。
 //     init 前に呼んでも値を覚えておき、init 時に反映する。既定は 1・1・1。保存はしない（設定画面側で行う）。
@@ -65,9 +77,11 @@ const FLOORS = [
 //   heart：深淵の遠い心音（約40BPM）／unease：不安の種の多さ／dread：敵が近いときの不穏な層の音量（深淵・無明 ×1.2）／voicesLeft：無明の声の数
 //   'rest'（凪の間・第2便）：biome('rest') で入る。層に数えないので階層は変えない。オルゴール風、不穏さ 0
 
-const BIOME_NAMES = ['shallows', 'hall', 'abyss', 'void', 'rest'];
-const BIOME_START = { shallows: 0, hall: 3, abyss: 6, void: 9 };
-const biomeOf = (idx) => (idx < 3 ? 'shallows' : idx < 6 ? 'hall' : idx < 9 ? 'abyss' : 'void');
+const BIOME_NAMES = ['shallows', 'hall', 'abyss', 'void', 'rest', 'bell', 'kaneura', 'utsushimi', 'kaerazu'];
+// 第3便（design8）：19＝20層 大鐘の間／20〜28＝鐘裏／29〜38＝写し身／39〜＝還らず（どれも 0 始まりの floor）
+const BIOME_START = { shallows: 0, hall: 3, abyss: 6, void: 9, bell: 19, kaneura: 20, utsushimi: 29, kaerazu: 39 };
+const biomeOf = (idx) => (idx < 3 ? 'shallows' : idx < 6 ? 'hall' : idx < 9 ? 'abyss' : idx < 19 ? 'void'
+  : idx === 19 ? 'bell' : idx < 29 ? 'kaneura' : idx < 39 ? 'utsushimi' : 'kaerazu');
 // 響き堂（DESIGN 7-3）：D のドリアン。開いた5度と長2度を重ねた浮いた和音。約52BPM の脈（2歩＝1拍）
 const HALL = [
   { root: 2, scale: [0, 2, 3, 7, 9],  shells: [0, 7, 14] },
@@ -83,7 +97,8 @@ function floorDef(idx, name) {
   const k = biome === 'rest' ? 0 : Math.max(0, idx - BIOME_START[biome]);
   const base = { biome, idx, k, mus: 0, detune: 0, step: STEP, arp: 'pluck', mel: 'bell', arpP: 1, melP: 1, verb: [1, 0, 0],
     drone: { cut: 320, mix: [1, 1, 1, 1], iv: [-24, -12, -12, -17] }, pad: 'none', toll: 0, tollP: 1, drip: [3, 9], fb: 0.3, bedLv: 1,
-    dripV: 1, unease: 0, heart: 0, dread: 1, voicesLeft: 3 };
+    dripV: 1, unease: 0, heart: 0, dread: 1, voicesLeft: 3,
+    count: 0, canonP: 0, bellish: 0, doubleP: 0, breathBgm: 0, farTheme: 0, drop: 0, shift: 0 };   // 第3便の層帯だけが使う値
   if (biome === 'shallows') return { ...base, ...FLOORS[Math.min(k, 2)] };
   if (biome === 'rest') return { ...base, ...FLOORS[0], cut: 1800, bedLv: 0.7, step: 0.6, arp: 'box', mel: 'box', arpP: 0.55, melP: 0.8,
     verb: [1, 0, 0], drone: { cut: 260, mix: [0.6, 0.5, 0.5, 0.6], iv: [-24, -12, -12, -17] }, drip: [4, 9], dread: 0.8 };
@@ -94,6 +109,26 @@ function floorDef(idx, name) {
     step: 0.75, arp: 'none', mel: 'scrape', arpP: 0, melP: 0.35 + 0.05 * (k % 3), detune: 6, verb: [0.45, 0, 1],
     drone: { cut: 200, mix: [1.6, 0.7, 1.1, 0.9], iv: [-24, -12, -18, -23] }, pad: 'cluster', drip: [7, 15], dripV: 0.6, fb: 0.3,
     unease: 0.2, heart: 1, dread: 1.2 };
+  // ---- 第3便（design8 3章）。深いほど「相手の意思」が近づく
+  //   count：鐘裏の振り子（時を数える小さな刻み）／bellish：自分の鈴の残響に鐘の倍音が混ざる
+  //   canonP：写し身の旋律に半拍遅れの写しがつく／doubleP：鈴がときどき二度鳴る
+  //   breathBgm：還らずの自分の息／farTheme：遠くの浅瀬帯の旋律（drop＝抜ける音の数）／shift：こだまの高さのずれ（半音）
+  if (biome === 'bell') return { ...floorDef(BIOME_START.void + 10, 'void'), biome: 'bell', idx, k: 0, unease: 0, toll: 4, tollP: 0.45 };
+  if (biome === 'kaneura') return { ...base, root: -8, scale: [0, 1, 5, 7, 8], shells: [0, 7, 13], cut: 380, bed: 130, bedLv: 0.22,
+    step: 0.8, arp: 'none', mel: 'none', arpP: 0, melP: 0, detune: 10, verb: [0.15, 0.55, 1.1],
+    drone: { cut: 140, mix: [1.1, 0.35, 0, 0.5], iv: [-24, -12, -12, -17] }, drip: [9, 18], dripV: 0.5, fb: 0.35,
+    unease: 0.3, dread: 1.2, voicesLeft: 1, count: 1, bellish: 1 };
+  if (biome === 'utsushimi') return { ...base, root: -6, scale: [0, 2, 3, 7, 8], shells: [0, 7, 14], cut: 520, bed: 160, bedLv: 0.25,
+    step: 0.7, arp: 'none', mel: 'none', arpP: 0, melP: 0, detune: 6, verb: [0.4, 0.3, 0.9],
+    drone: { cut: 170, mix: [1, 0.5, 0.5, 0], iv: [-24, -12, -12, -17] }, drip: [8, 16], dripV: 0.55, fb: 0.45,
+    unease: 0.25, dread: 1.2, voicesLeft: 1, canonP: 0.45, doubleP: 0.3 };
+  if (biome === 'kaerazu') {
+    const u = Math.min(1, k / 30);   // 40層 → 70層で、さらに薄く
+    return { ...base, root: -10, scale: FLOORS[0].scale, shells: [0, 6, 11], cut: 300, bed: 110, bedLv: 0.14 - 0.08 * u,
+      step: 1.2, arp: 'none', mel: 'none', arpP: 0, melP: 0, detune: 14, verb: [0.1, 0, 1.3],
+      drone: { cut: 110, mix: [0.45 - 0.25 * u, 0, 0, 0], iv: [-24, -12, -12, -17] }, drip: [16, 34], dripV: 0.35, fb: 0.4,
+      unease: 0.12, dread: 1.2, voicesLeft: 0, breathBgm: 1, farTheme: 1, drop: k >= 10 ? 2 : 1, shift: k >= 20 ? -0.45 : 0 };
+  }
   // 無明：終わりなし。ほぼ無音、ごく低い持続音1本＋ときどき遠い鐘の倍音（金色）。深いほど 低く・まばらに・音程が揺れる
   //   声の数（DESIGN 7-3）：10層（k=0）で3声 → 20層（k=10）で1声。3＝持続音＋鐘＋不安の種／2＝持続音＋鐘／1＝持続音＋まれな鐘
   const n = k, u = Math.min(1, n / 10), vc = n >= 10 ? 1 : n >= 5 ? 2 : 3;
@@ -125,6 +160,13 @@ class Sound {
     this._ut = { d: 0, at: -9, next: 0 };        // ウツロの気配
     this._last = {}; this._upd = {};
     this._vol = { master: 1, music: 1, sfx: 1 };   // 設定画面の音量（0〜1、スライダーの値そのまま）
+    // 第3便
+    this._bq = { on: false, heart: 0, fade: 0 };   // 大鐘のあと：BGM を消して心音だけ（heart＝心音の強さ、fade＝静まりはじめた時刻）
+    this._yoinN = 0;                               // 鐘裏：この層で余韻が鳴った回数（鳴るたびに少し低く）
+    this._km = { d: 0, mv: false, at: -9 };        // 鐘守の気配
+    this._ns = { d: 0, pan: 0, at: -9, hist: [] }; // 似姿（自分の泳ぎを半拍遅れで）
+    this._hg = { d: 0, at: -9 };                   // 灯喰いの気配
+    this._nextBreathBgm = 0; this._nextTheme = 0;
   }
 
   // ---------------------------------------------------------------- 初期化
@@ -266,6 +308,33 @@ class Sound {
     this.swLfo.connect(swLg); swLg.connect(swAmp.gain); this.swLfo.start();
     this.swF = this._loopNoise('bandpass', 700, 0.9, 1, swAmp);
 
+    // ---- 第3便の気配（どれも手がかりなので効果音の組。毎フレーム系、呼ばれなくなると静まる）
+    // 鐘守：止まっている間は、大鐘の低い唸りの名残（ごく小さく息づく）。余韻の間に動くと、金属を引きずる軋み
+    const kmBus = G(1, this.vSfx); this._sendFrom(kmBus, 0.3);
+    this.kmG = G(0, kmBus);
+    const kmF = c.createBiquadFilter(); kmF.type = 'lowpass'; kmF.frequency.value = 320; kmF.Q.value = 0.8; kmF.connect(this.kmG);
+    const kmAmp = G(0.7, kmF), kmLfo = c.createOscillator(), kmLg = G(0.3); kmLfo.frequency.value = 0.13; kmLfo.connect(kmLg); kmLg.connect(kmAmp.gain); kmLfo.start();
+    for (const [f, ty, v] of [[46, 'sine', 0.8], [46.35, 'sine', 0.5], [109.6, 'triangle', 0.18], [127, 'sine', 0.1]]) {
+      const o = c.createOscillator(); o.type = ty; o.frequency.value = f; o.connect(G(v, kmAmp)); o.start();
+    }
+    this.kmMvG = G(0, kmBus);
+    const kmMvF = this._loopNoise('bandpass', 260, 7, 1, this.kmMvG, 0.4, 60);
+    this.kmMvF = kmMvF;
+    // 似姿：自分の泳ぐ音を、半拍ほど遅れてなぞる「しゅわ」。少し暗く、似姿の方角から
+    const nsBus = G(1, this.vSfx); this._sendFrom(nsBus, 0.14);
+    this.nsPan = this._panner(0); this.nsPan.out.connect(nsBus);
+    this.nsG = G(0, this.nsPan.in);
+    const nsAmp = G(0.6, this.nsG);
+    this.nsLfo = c.createOscillator(); this.nsLfo.frequency.value = 1.2; const nsLg = G(0.4); this.nsLfo.connect(nsLg); nsLg.connect(nsAmp.gain); this.nsLfo.start();
+    this.nsF = this._loopNoise('bandpass', 600, 0.9, 1, nsAmp);
+    // 灯喰い：冷えていく細い澄んだ音（ほとんど動かないうなり）と、底の低い圧。近いほど大きく、暗い方へ沈む
+    const hgBus = G(1, this.vSfx); this._sendFrom(hgBus, 0.35);
+    this.hgG = G(0, hgBus);
+    this.hgF = c.createBiquadFilter(); this.hgF.type = 'lowpass'; this.hgF.frequency.value = 2200; this.hgF.Q.value = 0.5; this.hgF.connect(this.hgG);
+    this.hgO = [[1318, 0.5], [1318.45, 0.4], [987.8, 0.25]].map(([f, v]) => { const o = c.createOscillator(); o.frequency.value = f; o.connect(G(v, this.hgF)); o.start(); return { o, f }; });
+    this.hgSubG = G(0, hgBus);
+    { const o = c.createOscillator(); o.frequency.value = 31; o.connect(G(1, this.hgSubG)); o.start(); }
+
     // 音楽の組の出口に印をつける（ここへ鳴らす音の残響送りは vMusS へ。_sendOf を参照）
     for (const n of [this.music, this.hushG, this.duckG, ...this.layerG.slice(1), this.hushBed, this.bedG, this.dreadBus]) n._mus = true;
 
@@ -293,6 +362,11 @@ class Sound {
     this._nz(t, 'bandpass', 6500, 3, 0.02 + 0.03 * s, 0.025, this.sfx, 0, 0.001); // 「ち」という打ち始め
     this._echoSrc = { f, vol, dur, t };
     if (s > 0.6) this._duck(1 - 0.35 * s, 0.4 + s);
+    // 写し身：ときどき、鈴が二度鳴ったように聞こえる（少し遅れて、わずかに低く、どこか横から）
+    if (F.doubleP && Math.random() < F.doubleP) {
+      const t2 = t + rnd(0.16, 0.24), f2 = f * Math.pow(2, -rnd(8, 16) / 1200), pan2 = rnd(0.35, 0.8) * (Math.random() < 0.5 ? -1 : 1);
+      this._bell(f2, t2, vol * 0.42, dur * 0.7, this.sfx, pan2, send);
+    }
   }
 
   // こだま：[{delay 秒, pan, gain}]。近い順に最大12声。遠いほど暗く、短く
@@ -303,11 +377,12 @@ class Sound {
     const L = list.filter((e) => e && typeof e === 'object')
       .map((e) => ({ d: clamp(num(e.delay), 0, 5), p: clamp(num(e.pan), -1, 1), g: clamp(num(e.gain, 0.5), 0, 1) }))
       .sort((a, b) => a.d - b.d).slice(0, ECHO_PER_CALL);
+    const F = this.F, shift = F.shift ? Math.pow(2, F.shift / 12) : 1;   // 還らず60層〜：自分の鈴が、少しだけ別の高さで返る
     for (const e of L) {
       if (this._echoVoices >= ECHO_MAX) break;
       const vol = src.vol * 0.42 * e.g; if (vol < 0.0015) continue;
       const t = now + e.d, cut = 600 + 4200 * Math.exp(-e.d * 0.7), dur = Math.max(0.3, src.dur * (0.3 + 0.35 * e.g));
-      const f = src.f * (1 + rnd(-0.003, 0.003));
+      const f = src.f * shift * (1 + rnd(-0.003, 0.003));
       const env = c.createGain(), lp = c.createBiquadFilter(), p = this._panner(e.p);
       lp.type = 'lowpass'; lp.frequency.value = cut; lp.Q.value = 0.4;
       env.gain.setValueAtTime(0.0001, t); env.gain.linearRampToValueAtTime(vol, t + 0.012); env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
@@ -316,8 +391,17 @@ class Sound {
       o1.frequency.value = f; o2.frequency.value = f * 2.76; g2.gain.setValueAtTime(0.25, t); g2.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.35);
       o1.connect(env); o2.connect(g2); g2.connect(env);
       o1.start(t); o2.start(t); o1.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
+      // 鐘裏：こだまに大鐘の倍音（下の唸り・5.4倍）が、遅れてにじむ
+      let o3 = null, g3 = null;
+      if (F.bellish) {
+        o3 = c.createOscillator(); g3 = c.createGain(); o3.frequency.value = f * 0.5 * 1.003;
+        g3.gain.setValueAtTime(0.0001, t); g3.gain.linearRampToValueAtTime(0.35, t + 0.25); g3.gain.exponentialRampToValueAtTime(0.001, t + dur * 1.2);
+        o3.connect(g3); g3.connect(env); o3.start(t); o3.stop(t + dur * 1.2 + 0.05);
+        const o4 = c.createOscillator(); o4.frequency.value = f * 5.4; o4.connect(g2); o4.start(t); o4.stop(t + dur * 0.4);
+      }
       this._echoVoices++;
-      o1.onended = () => { this._echoVoices--; g2.disconnect(); env.disconnect(); lp.disconnect(); p.out.disconnect(); };
+      o1.onended = () => { this._echoVoices--; g2.disconnect(); if (!o3) { env.disconnect(); lp.disconnect(); p.out.disconnect(); } };
+      if (o3) o3.onended = () => { try { g3.disconnect(); env.disconnect(); lp.disconnect(); p.out.disconnect(); } catch (e) { } };
     }
   }
 
@@ -402,6 +486,7 @@ class Sound {
     const name = this._forced && this._forced.floor === this.floor && this._forced.name !== 'rest' ? this._forced.name : null;
 
     this.F = floorDef(this.floor, name);
+    this._yoinN = 0; this._endBellQuiet();
     const F = this.F, change = this._applied !== F.biome;
     const deep = F.biome === 'abyss' || F.biome === 'void';
     this._duck(change ? 0.25 : 0.4, change ? 3 : 2);
@@ -417,6 +502,7 @@ class Sound {
   biome(name, depth) {
     const nm = BIOME_NAMES.includes(name) ? name : null;
     const d = depth === undefined || depth === null ? this.floor : clamp(Math.floor(num(depth, this.floor)), 0, 9999);
+    if (d !== this.floor || (nm || biomeOf(d)) !== this.F.biome) { this._yoinN = 0; this._endBellQuiet(); }
     this.floor = d; this._forced = nm ? { name: nm, floor: d } : null;
     const prev = this.F;
     this.F = floorDef(d, nm);
@@ -470,6 +556,17 @@ class Sound {
     } else if (F.biome === 'void') {   // ほとんど何も鳴らない。間をおいて、遠くで鐘の倍音が一つだけ
       this._osc('sine', hz(F.root - 24), hz(F.root - 25), t + 0.5, 4.5, 0.05, this.sfx, null, 2);
       this._goldBell(hz(F.root + 24), t + 3.0, 0.03, F.detune, this.sfx);
+    } else if (F.biome === 'bell') {   // 大鐘の間：遠い鐘の倍音が、今までより近く、低く。鐘がこの層のどこかにある
+      this._osc('sine', hz(F.root - 24), hz(F.root - 24), t + 0.5, 5, 0.045, this.sfx, null, 2);
+      this._goldBell(hz(F.root + 12), t + 2.2, 0.035, 4, this.sfx);
+    } else if (F.biome === 'kaneura') {   // 鐘裏：遠くで余韻が一つ。そのあと、振り子が数えはじめる
+      this._greatVoice(hz(F.root - 12), t + 0.8, 0.03, 9, 0, 900, true);
+    } else if (F.biome === 'utsushimi') { // 写し身：鈴が一つ鳴り、少し遅れて、少し違う高さで、もう一つ返る
+      const f = hz(F.root + 24);
+      this._bell(f, t + 1.0, 0.035, 2.4, this.sfx, -0.4, 0.6);
+      this._bell(f * Math.pow(2, -30 / 1200), t + 1.0 + F.step, 0.026, 2.2, this.sfx, 0.4, 0.6);
+    } else if (F.biome === 'kaerazu') {   // 還らず：何も鳴らない。息を一つ吐く音だけ
+      this._breathOut(t + 1.2, 0.02);
     } else if (F.biome === 'rest') {   // 凪の間：オルゴールで、浅瀬帯の主題の頭を
       [0, 2, 4, 3, 2].forEach((d, k) => this._box(hz(F.root + 24 + this._deg(d, F)), t + 0.7 + k * 0.42, 0.05, this.sfx, (k - 2) * 0.15));
     } else {
@@ -546,6 +643,210 @@ class Sound {
     og.gain.setValueAtTime(0.0001, t + len * 0.4); og.gain.exponentialRampToValueAtTime(v * 0.25, t + len); og.gain.linearRampToValueAtTime(0.0001, t + len + 0.03);
     o.frequency.value = f; o.connect(og); og.connect(p.in); o.start(t + len * 0.4); o.stop(t + len + 0.05);
     s.onended = () => { try { bp.disconnect(); g.disconnect(); og.disconnect(); p.out.disconnect(); } catch (e) { } };
+  }
+
+  // ---------------------------------------------------------------- 第3便：大鐘の間（20層）
+  // 大鐘を打った：低く長い鐘（12秒ほど。無明の遠い鐘と同じ倍音の並びの続き）。驚かせないよう、打ち始めは丸く
+  //   いちばん低い音（hum）と基音は、コダマの鈴（hz(root+24)）のちょうど4・3オクターブ下。
+  //   打った瞬間の鈴と、鐘の8倍の倍音が同じ高さで重なり、一つの音に聞こえる（コダマは大鐘の音から生まれた木霊）
+  //   このあと BGM と水音を引き、心音だけを残す（次の biome / descend で戻る）
+  greatBell() {
+    const c = this.ctx, t = c.currentTime, F = this.F;
+    if (!this._gate('greatBell', 3)) return;
+    this._duck(0.2, 3);
+    this._greatVoice(hz(F.root + 24) / 8, t, 0.06, 12, 0, 2400, false);
+    this._bell(hz(F.root + 24), t + 0.01, 0.035, 7, this.sfx, 0, 0.7);   // 鈴と同じ高さの芯：鈴の余韻を鐘の中で長く引き延ばす
+    this._goldBell(hz(F.root + 24), t + 0.05, 0.03, 0, this.sfx);        // 無明で遠くに聞こえていた倍音が、ここで鳴る
+    this._nz(t, 'lowpass', 300, 0.8, 0.03, 1.2, this.sfx, null, 0.02, 90);   // 水を押す低い圧
+    // BGM を消して、心音だけ
+    this._bq.on = true; this._bq.heart = 1; this._bq.fade = 0;
+    const m = this.music.gain; m.cancelScheduledValues(t); m.setValueAtTime(m.value, t); m.setTargetAtTime(0, t + 0.4, 1.0);
+    this.bedG.gain.setTargetAtTime(F.bedLv * 0.25, t + 0.4, 1.5);
+    this._nextBeat = Math.max(this._nextBeat, t + 2.2);
+  }
+
+  // 鐘の残り音の1回：体の中から漏れる、こもった小さな鐘。onMoss=true（苔の上）なら鳴らさない
+  bellResidue(onMoss) {
+    if (onMoss) return;
+    const c = this.ctx, t = c.currentTime, F = this.F;
+    if (!this._gate('bellResidue', 0.5)) return;
+    this._greatVoice(hz(F.root + 12) * rnd(0.995, 1.005), t, 0.032, 2.4, rnd(-0.08, 0.08), 1700, false);
+  }
+
+  // 残り音が終わった：心音がゆっくり静まり、細い倍音が上へ抜けていく
+  bellResidueEnd() {
+    const c = this.ctx, t = c.currentTime, F = this.F;
+    if (this._bq.heart > 0 && !this._bq.fade) this._bq.fade = t;
+    this._goldBell(hz(F.root + 36), t + 0.1, 0.01, 15, this.sfx);
+  }
+
+  // 遠くの音が鐘に届いた：鳴りはしない。鐘がかすかに唸るだけ。dist01：1=鐘に近い音
+  bellHum(d) {
+    const c = this.ctx, t = c.currentTime, F = this.F; d = clamp(num(d, 0.5), 0, 1);
+    if (!this._gate('bellHum', 1.2)) return;
+    this._greatVoice(hz(F.root - 12), t, 0.01 + 0.02 * d, 3.5, 0, 280, true);
+  }
+
+  // ---------------------------------------------------------------- 第3便：鐘裏（21〜29層）
+  // 余韻の鐘：ふくらんで満ち、長く引く。この層で鳴るたびに、ほんの少しずつ低くなる（1回 −7セント、下限 −160セント）
+  //   far=true：写し身の「遠い余韻」（小さく、こもって、残響が多い）
+  yoin(far) {
+    const c = this.ctx, t = c.currentTime, F = this.F;
+    if (!this._gate('yoin', 1.0)) return;
+    const n = this._yoinN++, f = hz(F.root - 12) * Math.pow(2, -Math.min(160, 7 * n) / 1200);
+    this._duck(far ? 0.75 : 0.55, 2);
+    if (far) this._greatVoice(f, t, 0.035, 7, 0, 700, true);
+    else {
+      this._greatVoice(f, t, 0.07, 8.5, 0, 2000, true);
+      this._goldBell(f * 4, t + 0.3, 0.012, 6, this.sfx);
+    }
+  }
+
+  // 割れ鐘：欠けた小さな鐘。ずれた2音がぶつかってびりつき、まわりに小さな余韻が広がる
+  crackedBell(pan, d) {
+    const c = this.ctx, t = c.currentTime, F = this.F;
+    pan = clamp(num(pan), -1, 1); d = clamp(num(d, 0.5), 0, 1);
+    if (!this._gate('crackedBell', 0.3)) return;
+    const f = hz(F.root + 19) * rnd(0.98, 1.02), v = 0.015 + 0.045 * d;
+    this._bell(f, t, v, 1.4, this.sfx, pan, 0.5);
+    this._bell(f * 1.034, t + 0.003, v * 0.8, 1.1, this.sfx, pan, 0.4);   // 割れ目：短2度より狭いずれでびりつく
+    this._nz(t, 'bandpass', f * 2.1, 5, v * 0.5, 0.18, this.sfx, pan, 0.002);
+    this._greatVoice(f / 2, t + 0.05, v * 0.35, 3.2, pan, 1100, true);
+  }
+
+  // 毎フレーム：いちばん近い鐘守。d01 1=すぐそば、moving＝余韻の間に動いている。呼ばれなくなったら 0.5 秒で静まる
+  kanemori(d, moving) {
+    const c = this.ctx; this._km.d = clamp(num(d), 0, 1); this._km.mv = !!moving; this._km.at = c.currentTime;
+    this._applyPresence();
+  }
+
+  // ---------------------------------------------------------------- 第3便：写し身（30〜39層）
+  // 毎フレーム：似姿。d01 1=すぐそば、pan は似姿の方角。自分の泳ぐ音を約 0.3 秒（半拍）遅れでなぞる
+  nisugata(d, pan) {
+    const c = this.ctx; this._ns.d = clamp(num(d), 0, 1); this._ns.pan = clamp(num(pan), -1, 1); this._ns.at = c.currentTime;
+    this._applyPresence();
+  }
+
+  // 口真似の偽の鈴：本物とほとんど同じ高さ・形。でも少し高く（+28セント）、打ち始めの「ち」がなく、倍音がガラスに寄っている
+  mimicBell(pan, d) {
+    const c = this.ctx, t = c.currentTime + 0.01, F = this.F;
+    pan = clamp(num(pan), -1, 1); d = clamp(num(d, 0.5), 0, 1);
+    if (!this._gate('mimicBell', 0.3)) return;
+    const f = hz(F.root + 24) * Math.pow(2, 28 / 1200), v = 0.03 + 0.08 * d;
+    this._bell(f, t, v * 0.6, 1.9, this.sfx, pan, 0.45);
+    this._glassTone(f, t, v * 0.45, 1.7, this.sfx, pan, 0.35);
+  }
+
+  // 徒泡に触れて息が減った：泡の音はしない。くぐもった「ぼふ」と、沈んでいく低い音だけ
+  falseBubble() {
+    const c = this.ctx, t = c.currentTime, F = this.F;
+    if (!this._gate('falseBubble', 0.5)) return;
+    this._nz(t, 'lowpass', 380, 0.7, 0.045, 0.5, this.sfx, 0, 0.02, 120);
+    this._osc('sine', 180, 70, t, 0.55, 0.028, this.sfx, null, 0.01);
+    this._osc('sine', hz(F.root), hz(F.root - 1), t + 0.25, 0.7, 0.016, this.sfx, null, 0.05);
+  }
+
+  // 本物の気泡だまりが照らされた（QA4）：小さく短い「ぽこ、ぽこ」2〜3粒。徒泡は照らしても鳴らないので、それと見分ける手がかり
+  //   delay：光が届くまでの秒（0〜0.5）、pan：−1〜1。1回の鈴で同時に何回呼ばれても、0.25秒のあいだに鳴らすのは3つまで
+  bubbleLit(pan, delay) {
+    const c = this.ctx, now = c.currentTime;
+    pan = clamp(num(pan), -1, 1); delay = clamp(num(delay), 0, 1);
+    const B = this._bl || (this._bl = { at: -9, n: 0 });
+    if (now - B.at > 0.25) { B.at = now; B.n = 0; }
+    if (B.n >= 3) return;
+    const k = B.n++, t = now + delay + 0.02 + k * 0.03, v = 0.007 * (k ? 0.75 : 1);
+    const n = Math.random() < 0.5 ? 2 : 3;
+    for (let i = 0; i < n; i++) {
+      const tt = t + i * rnd(0.06, 0.11), f = rnd(650, 1000) * (1 + i * 0.06);
+      this._osc('sine', f, f * rnd(1.5, 1.9), tt, rnd(0.04, 0.06), v * rnd(0.7, 1), this.sfx, pan + rnd(-0.08, 0.08), 0.002);
+    }
+  }
+
+  // ---------------------------------------------------------------- 第3便：還らず（40層〜）
+  // 毎フレーム：いちばん近い灯喰い。d01 1=すぐそば。冷えた細い音と低い圧。呼ばれなくなったら 0.5 秒で静まる
+  higui(d) {
+    const c = this.ctx; this._hg.d = clamp(num(d), 0, 1); this._hg.at = c.currentTime;
+    this._applyPresence();
+  }
+
+  // 水面の幻に触れて消えた：上へほどける細いきらめきが、何もなかったように消える
+  mirage() {
+    const c = this.ctx, t = c.currentTime;
+    if (!this._gate('mirage', 0.8)) return;
+    for (let i = 0; i < 3; i++) this._osc('sine', 2000 + i * 260, 3000 + i * 300, t + i * 0.06, 0.7, 0.005, this.sfx, rnd(-0.4, 0.4), 0.15);
+    this._nz(t, 'highpass', 4200, 0.7, 0.004, 0.8, this.sfx, null, 0.3);
+    this._osc('sine', 1500, 1180, t + 0.7, 0.9, 0.004, this.sfx, null, 0.2);
+  }
+
+  // 気配の音量を当てる（鐘守・似姿の方角・灯喰い）
+  _applyPresence(force = false) {
+    const K = this._km, H = this._hg;
+    this._setP(this.kmG.gain, 0.05 * Math.pow(K.d, 1.4), 0.3, 'km', force);
+    this._setP(this.kmMvG.gain, K.mv ? 0.035 * Math.pow(K.d, 1.1) : 0, K.mv ? 0.15 : 0.4, 'kmv', force);
+    if (this.nsPan.in.pan) this._setP(this.nsPan.in.pan, this._ns.pan, 0.1, 'nsp', force);
+    if (this._ns.d <= 0) this._setP(this.nsG.gain, 0, 0.2, 'ns', force);
+    this._setP(this.hgG.gain, 0.012 * Math.pow(H.d, 1.5), 0.5, 'hg', force);
+    this._setP(this.hgSubG.gain, 0.05 * H.d * H.d, 0.6, 'hgs', force);
+    this._setP(this.hgF.frequency, 2600 - 1700 * H.d, 0.6, 'hgf', force);
+  }
+
+  // 大鐘の音色（倍音の並びは無明の遠い鐘 _goldBell の続き）。swell=true なら、ふくらむように立ち上がる（余韻）
+  _greatVoice(f, t, vol, dur, pan, cut, swell) {
+    const c = this.ctx; if (this._voices >= MAX_VOICES) return;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = cut; lp.Q.value = 0.5;
+    const g = c.createGain(); g.gain.value = vol; g.connect(lp);
+    const p = this._panner(pan); lp.connect(p.in); p.out.connect(this.sfx);
+    const sg = this._sendFrom(g, swell ? 0.9 : 0.6);
+    //   4倍・8倍（ちょうど2・3オクターブ上）を強めに入れてある。大鐘は f = 鈴の3オクターブ下で鳴らすので、
+    //   8倍の音がコダマの鈴とまったく同じ高さになり、鈴の余韻が鐘の中へ溶けていく（design9 案1「木霊は、鐘へ還る」）
+    const atk = swell ? 0.45 : 0.06, parts = [[0.5, 0.6, 1], [1, 1, 0.85], [1.19, 0.32, 0.5], [1.5, 0.18, 0.4], [2, 0.45, 0.6],
+      [2.76, 0.4, 0.45], [4, 0.28, 0.5], [5.4, 0.15, 0.25], [8, 0.16, 0.55], [8.93, 0.05, 0.15]];
+    let first = null;
+    for (const [m, a, d] of parts) {
+      const x = f * m; if (x > 12000 || x < 20) continue;
+      for (const det of [0, 1.0016]) {   // わずかにずらした2本で、大鐘らしくゆっくりうなる
+        const o = c.createOscillator(), og = c.createGain(), pd = Math.max(0.5, dur * d);
+        o.frequency.value = det ? x * det : x;
+        og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(a * (det ? 0.5 : 1), t + atk); og.gain.exponentialRampToValueAtTime(0.0001, t + pd);
+        o.connect(og); og.connect(g); o.start(t); o.stop(t + pd + 0.05);
+        if (!first) { first = o; o.onended = () => { og.disconnect(); this._voices--; try { g.disconnect(); lp.disconnect(); p.out.disconnect(); sg.disconnect(); } catch (e) { } }; }
+        else o.onended = () => og.disconnect();
+      }
+    }
+    if (first) this._voices++;
+  }
+
+  // 大鐘のあとの静けさを解く（次の層・層帯へ移ったとき）
+  _endBellQuiet() {
+    if (!this._bq.on && !this._bq.heart) return;
+    this._bq.on = false; this._bq.heart = 0; this._bq.fade = 0;
+    const c = this.ctx; if (!c) return; const t = c.currentTime, m = this.music.gain;
+    m.cancelScheduledValues(t); m.setValueAtTime(m.value, t); m.setTargetAtTime(1, t + 0.5, 1.6);
+  }
+
+  // 自分の息（還らずの BGM）：吸う・吐く
+  _breathIn(t, v, out = this.hushBed) { this._nz(t, 'bandpass', 800, 0.8, v, 1.4, out, null, 1.0, 1500); }
+  _breathOut(t, v, out = this.hushBed) { this._nz(t, 'bandpass', 1300, 0.7, v * 0.8, 2.0, out, null, 0.25, 550); }
+
+  // 遠くの浅瀬帯の旋律：音を drop 個抜いて、遅く、少しずつ低くずれながら。こもって、残響の奥から
+  _farTheme(t) {
+    const c = this.ctx, F = this.F, sc = FLOORS[0].scale, root = FLOORS[0].root;
+    const theme = [0, 1, 2, 4, 3, 2, 1, 0], step = 0.95;
+    const holes = new Set(); while (holes.size < Math.min(F.drop, 3)) holes.add(1 + Math.floor(Math.random() * (theme.length - 2)));
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1300; lp.Q.value = 0.4; lp.connect(this.music); lp._mus = true;
+    theme.forEach((d, i) => {
+      if (holes.has(i)) return;   // 抜けた音（間だけが残る）
+      const f = hz(root + 12 + sc[((d % 5) + 5) % 5] + 12 * Math.floor(d / 5)) * Math.pow(2, -3 * i / 1200);
+      this._bell(f, t + i * step, 0.016, 3.2, lp, rnd(-0.5, 0.5), 0.9, false, true);
+    });
+    setTimeout(() => { try { lp.disconnect(); } catch (e) { } }, (theme.length * step + 5) * 1000);
+  }
+
+  // 鐘裏の振り子：時を数える、こもった小さな刻み（左右に振れる）
+  _tick(t, pan) {
+    const F = this.F;
+    this._osc('sine', hz(F.root + 31), hz(F.root + 30.6), t, 0.12, 0.0065, this.music, pan, 0.002);
+    this._nz(t, 'bandpass', 2400, 4, 0.0025, 0.02, this.music, pan, 0.001);
   }
 
   // ---------------------------------------------------------------- 鳴り石
@@ -782,7 +1083,19 @@ class Sound {
     if (this._sw.v > 0 && now - this._sw.at > 0.3) this.swim(0);
     if (this._cr.d > 0 && now - this._cr.at > 0.5) { this._cr.d = 0; this._applyCreature(); }
     if (this._br.v > 0 && now - this._br.at > 2) this._br.v = 0;
+    if (this._km.d > 0 && now - this._km.at > 0.5) { this._km.d = 0; this._km.mv = false; this._applyPresence(); }
+    if (this._ns.d > 0 && now - this._ns.at > 0.5) { this._ns.d = 0; this._applyPresence(); }
+    if (this._hg.d > 0 && now - this._hg.at > 0.5) { this._hg.d = 0; this._applyPresence(); }
     this._dread(now);
+
+    // 似姿：自分の泳ぎを 0.1 秒ごとに記録し、3つ前（約 0.3 秒＝半拍）の強さでなぞる
+    const NS = this._ns; NS.hist.push(this._sw.v); if (NS.hist.length > 4) NS.hist.shift();
+    if (NS.d > 0) {
+      const lag = NS.hist[0] || 0;
+      this._setP(this.nsG.gain, (0.03 * Math.pow(lag, 1.3) + 0.003) * Math.pow(NS.d, 1.2), 0.12, 'ns');
+      this._setP(this.nsF.frequency, (550 + 600 * lag) * 0.85, 0.2, 'nsf');
+      this._setP(this.nsLfo.frequency, 0.9 + 1.6 * lag, 0.3, 'nsl');
+    }
 
     // BGM
     if (this._nextStep < now - 0.3) this._nextStep = now + 0.05;
@@ -831,13 +1144,17 @@ class Sound {
 
     // 心音：ミミナリが近いほど速く大きく。息を潜めている間は自分の静かな心音
     const d = this._cr.d, chase = this._cr.chase;
-    const crV = d > 0.08 ? 0.085 * Math.pow(d, 1.2) : 0, hushV = this.hushOn ? 0.05 : 0, hv = Math.max(crV, hushV);
+    // 大鐘のあと：心音だけが残る（約64BPM）。残り音が終わると 8 秒かけて遅く小さくなって消える
+    const BQ = this._bq;
+    if (BQ.heart > 0 && BQ.fade) { BQ.heart = Math.max(0, 1 - (now - BQ.fade) / 8); if (!BQ.heart) BQ.fade = 0; }
+    const bqV = BQ.heart > 0 ? 0.065 * BQ.heart : 0;
+    const crV = d > 0.08 ? 0.085 * Math.pow(d, 1.2) : 0, hushV = this.hushOn ? 0.05 : 0, hv = Math.max(crV, hushV, bqV);
     if (hv > 0) {
       if (this._nextBeat < now) this._nextBeat = now + 0.05;
       if (this._nextBeat < now + LOOKAHEAD) {
         const t = this._nextBeat;
         this._heart(t, hv);
-        const iv = crV > hushV ? (1.3 - 0.85 * d) * (chase ? 0.85 : 1) : 1.0;
+        const iv = crV >= hv && crV > 0 ? (1.3 - 0.85 * d) * (chase ? 0.85 : 1) : bqV >= hv ? 0.94 + 0.5 * (1 - BQ.heart) : 1.0;
         this._nextBeat = t + iv;
       }
     }
@@ -851,6 +1168,19 @@ class Sound {
       this._br.next = now + (1.6 - 1.0 * low);
     }
 
+    // 還らず：BGM の代わりに、自分の息（吸って、吐いて）。ときどき遠くで浅瀬帯の旋律が、音を抜いて遅く
+    if (FB.breathBgm && !this._bq.on) {
+      if (now >= this._nextBreathBgm) {
+        const v = this.hushOn ? 0.006 : 0.012;
+        this._breathIn(now + 0.05, v); this._breathOut(now + 1.6, v);
+        this._nextBreathBgm = now + rnd(4.8, 6.4);
+      }
+    }
+    if (FB.farTheme) {
+      if (!this._nextTheme) this._nextTheme = now + rnd(12, 20);
+      if (now >= this._nextTheme) { this._farTheme(now + 0.1); this._nextTheme = now + rnd(32, 50); }
+    } else this._nextTheme = 0;
+
     // 泳いでいるときの小さな泡
     if (this._sw.v > 0.35 && !this.hushOn && now >= this._nextSwimPop) {
       this._bubbles(now + 0.02, 1, 0.1, 0.006 * this._sw.v);
@@ -863,6 +1193,16 @@ class Sound {
     const now = this.ctx.currentTime, L = F.step * 16;   // 1小節の長さ（秒）
     const det = () => (F.detune ? rnd(-F.detune, F.detune) : 0);
     const fq = (semi) => hz(semi) * Math.pow(2, det() / 1200);
+    if (this._bq.on) return;   // 大鐘のあと：BGM は鳴らさない（心音だけ）
+    // 鐘裏：振り子が時を数える（1拍ごと、左右に振れる）。層の数に関係なく鳴る
+    if (F.count && s % 2 === 0) this._tick(t, s % 4 === 0 ? -0.35 : 0.35);
+    // 写し身：旋律に、半拍遅れて少し高い「写し」が反対側からついてくる。層の数に関係なく鳴る
+    if (F.canonP && bar % 8 !== 7 && this._rhythm.includes(s) && Math.random() < F.canonP) {
+      this._mel = clamp(this._mel + [-2, -1, -1, 1, 1, 2, 0][Math.floor(Math.random() * 7)], 4, 11);
+      const f = fq(F.root + 12 + this._deg(this._mel, F)), pan = rnd(-0.5, 0.5);
+      this._bell(f, t, 0.02, 2.6, this.music, pan, 0.5, false, true);
+      this._bell(f * Math.pow(2, 18 / 1200), t + F.step, 0.013, 2.3, this.music, -pan, 0.5, false, true);
+    }
     // 層1：小節頭の和音（響き堂＝空5度のオルガン、深淵＝低い密集和音）
     if (s === 0 && now < this._layerUntil[1] + 6 && this.layers >= 1) {
       if (F.pad === 'hollow') for (const x of [0, 7, 14]) this._rubGlass(hz(F.root + x + this._deg(ch[0], F)), t + rnd(0, 0.6), L * 1.15, 0.0065, this.layerG[1], rnd(-0.4, 0.4), 0);
@@ -944,6 +1284,7 @@ class Sound {
     this._dr.lv = 0; this._dr.ch = 0; this._applyDread(0.4); // 捕まった・階層移動・結果では不穏な層を早めに抜く
     this._br.v = 0; this._cr.d = 0; this._applyCreature();
     this._ch.v = 0; this._setP(this.chG.gain, 0, 0.08, 'ch', true);
+    this._km.d = 0; this._ns.d = 0; this._hg.d = 0; this._applyPresence(true);
   }
 
   // ---------------------------------------------------------------- 部品
@@ -1297,7 +1638,8 @@ const wrap = (name) => (...a) => {
 };
 const NAMES = ['ping', 'echoes', 'charge', 'shellAnswer', 'pickup', 'setLayers', 'gateOpen', 'descend', 'stoneThrow', 'stoneLand',
   'creature', 'caught', 'breath', 'bubble', 'hush', 'swim', 'clear', 'gameOver', 'ui',
-  'crackBreak', 'weep', 'relic', 'relicAnswer', 'boonShow', 'boonPick', 'biome', 'crystal', 'utsuro', 'utsuroEat', 'shellSong', 'previewSfx'];
+  'crackBreak', 'weep', 'relic', 'relicAnswer', 'boonShow', 'boonPick', 'biome', 'crystal', 'utsuro', 'utsuroEat', 'shellSong', 'previewSfx',
+  'greatBell', 'bellResidue', 'bellResidueEnd', 'bellHum', 'yoin', 'crackedBell', 'kanemori', 'nisugata', 'mimicBell', 'falseBubble', 'higui', 'mirage', 'bubbleLit'];
 
 export const snd = {
   init() { try { S.init(); } catch (e) { /* 音が出なくても遊べる */ } },
@@ -1322,6 +1664,9 @@ export const sndDebug = {
         whisper: +S.drWhG.gain.value.toFixed(3), trem: +S.drTrem.frequency.value.toFixed(2) },
       vol: { set: { ...S._vol }, master: +S.master.gain.value.toFixed(4), music: +S.vMus.gain.value.toFixed(4), musicSend: +S.vMusS.gain.value.toFixed(4),
         sfx: +S.vSfx.gain.value.toFixed(4), sfxSend: +S.vSfxS.gain.value.toFixed(4) },
+      deep: { bellQuiet: S._bq.on, bellHeart: +S._bq.heart.toFixed(3), music: +S.music.gain.value.toFixed(3), yoinN: S._yoinN,
+        kanemori: +S.kmG.gain.value.toFixed(4), kanemoriMove: +S.kmMvG.gain.value.toFixed(4), nisugata: +S.nsG.gain.value.toFixed(4),
+        higui: +S.hgG.gain.value.toFixed(4), shift: S.F.shift, drop: S.F.drop, greatHz: +(hz(S.F.root + 24) / 8).toFixed(2), suzuHz: +hz(S.F.root + 24).toFixed(2) },
     };
   },
   // 出力の瞬間ピーク（0〜1）。sec 秒のあいだ測る
