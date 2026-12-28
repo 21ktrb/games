@@ -183,7 +183,7 @@
     <div class="diffdesc" id="diffDesc">潮：ふつうの潜行。</div>
     <button class="btn main" id="startBtn">はじめる</button>
     <div class="tapstart" id="tapStart"><span class="pc">画面をクリックして始める</span><span class="touch">タップして始める</span></div>
-    <div class="rk-open"><button class="btn" id="dailyBtn">今日の洞窟</button><button class="btn" id="rankBtn">ランキング</button></div><!-- ranking.js（柏木） -->
+    <div class="rk-open"><button class="btn" id="rankBtn">ランキング</button></div><!-- ranking.js（柏木） -->
     <div class="best" id="bestLine"></div>
     <div class="ctrl"><span class="pc">移動　WASD／矢印　　鈴　Space 長押しで強く　　鳴り石　クリック　　息を潜める　Shift</span><span class="touch"><span class="nw">左下で泳ぐ</span>　　<span class="nw">右下のボタンを長押しで鈴</span>　　<span class="nw">画面をタップで鳴り石</span></span></div>
     <div class="soundnote">音を出して遊んでください。イヤホン推奨。</div>
@@ -227,8 +227,8 @@
     <div class="newbest" id="resBest"></div>
     <div class="stack">
       <button class="btn main" id="againBtn">もう一度潜る</button>
-      <!-- 「ランキングに載せる」は「タイトルへ」の横（結果画面の高さを増やさない）。送った結果もこのボタンの文字で見せる（ranking.js・柏木） -->
-      <div class="rkrow" id="rkRow"><button class="btn" id="toTitleBtn">タイトルへ</button><button class="btn" id="rkPostBtn" hidden>ランキングに載せる</button></div>
+      <!-- ランキングへは自動で送る。「タイトルへ」の横に、送った結果（今日・今週・今までの順位）や送れなかった理由を出す（結果画面の高さを増やさない。ranking.js・柏木） -->
+      <div class="rkrow" id="rkRow"><button class="btn" id="toTitleBtn">タイトルへ</button><button class="btn" id="rkPostBtn" hidden></button></div>
       <span class="rksr" id="rkPostMsg" aria-live="polite"></span>
     </div>
   </div>

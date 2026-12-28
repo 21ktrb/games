@@ -88,19 +88,8 @@ const FONT_GOTHIC = '"Zen Kaku Gothic New", "Yu Gothic", "YuGothic", "Hiragino S
 const STORE_KEY = 'kodamakuguri-v1';
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
-// ---------- 今日の洞窟・潜行の要約（ランキング。program6） ----------
-const GAME_VERSION = 'kodamakuguri-2026.12.28';   // 要約の version。層の作り方・点の式・恵みや異変の数値を変えたら必ず上げる（PMO 決定。サーバーはこの値で表を分けられる）
-const DAILY_DIFF = 'shio';                         // 今日の洞窟は「潮」固定
-// 日本時間の日付 'YYYY-MM-DD'（端末の時刻帯に関係なく UTC+9）
-function todayKey(t = Date.now()) { return new Date(t + 9 * 3600e3).toISOString().slice(0, 10); }
-// 日付から seed（FNV-1a 32bit）。同じ日付なら誰でも同じ値
-function dailySeed(date) {
-  let h = 0x811c9dc5;
-  const s = 'kodamakuguri-daily-' + date;   // 式は PMO 決定（サーバーの柏木と同じ）
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return h >>> 0;
-}
-let runMode = 'normal';   // 次に始める潜行の種類（'daily' | 'normal'）。もう一度・やり直しは同じ種類で続く
+// ---------- 潜行の要約（ランキング。program6・program8：今日の洞窟はなくした） ----------
+const GAME_VERSION = 'kodamakuguri-2026.12.28b';   // 要約の version。層の作り方・点の式・恵みや異変の数値・送る形を変えたら必ず上げる（PMO 決定。worker の version.js と同じ値）
 let isTouch = matchMedia('(pointer: coarse)').matches;
 if (isTouch) document.body.classList.add('touch');
 const N_RAYS = isTouch ? RAY_COUNT_LOW : RAY_COUNT;
@@ -155,11 +144,10 @@ let diffKey = loadStore().diff in DIFFICULTY ? loadStore().diff : 'shio';
 function D() { return DIFFICULTY[run ? run.diff : diffKey]; }
 
 function newRun() {
-  const daily = runMode === 'daily', date = daily ? todayKey() : null;
-  // 今日の洞窟：日付から seed（層の形・異変・恵みの候補はすべてこの seed から）。いつもの潜行：今まで通り毎回ちがう（?seed で固定）
-  const seed = daily ? dailySeed(date) : params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : ((Math.random() * 1e9) >>> 0);
-  run = { mode: daily ? 'daily' : 'normal', date, seed, diff: daily ? DAILY_DIFF : diffKey,
-    startNow: now, segAt: now, segScore: 0, segs: [], tainted: DEBUG || (!daily && params.has('seed')),   // 要約用：遊んだ時間（now はひと休み中に進まない）・層ごとの区切り・デバッグを使ったか
+  // 毎回ちがう洞窟（?seed で固定。層の形・異変・恵みの候補はすべてこの seed から）
+  const seed = params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : ((Math.random() * 1e9) >>> 0);
+  run = { mode: 'normal', seed, diff: diffKey,
+    startNow: now, segAt: now, segScore: 0, segs: [], tainted: DEBUG || params.has('seed'),   // 要約用：遊んだ時間（now はひと休み中に進まない）・層ごとの区切り・デバッグを使ったか
     lanterns: LANTERNS, stones: 0, depth: 0, shells: 0,
     quiet: 0, unnoticed: 0, unnoticedFloors: 0, whisper: 0, whisperCombo: 0, breathBonus: 0, floorLog: [], cleared: false,
     boons: [], relics: 0, hints: {},   // boons：持っている恵み（TUNING 14-2・15-5。重ねがけは同じ id が2つ）、relics：持ち帰った遺り鈴、hints：初めて見たときのヒント（1回の潜行で各1回）
@@ -193,7 +181,6 @@ function makeRunSummary(surfaced, total) {
     lanternsLeft: run.lanterns, durationSec: +(now - run.startNow).toFixed(2),
     floors: run.segs.map(r => ({ ...r })), boons: run.boons.slice(), anomalies: run.floorLog.filter(f => f.anomaly).map(f => f.anomaly),
     version: GAME_VERSION };
-  if (run.mode === 'daily') s.date = run.date;
   if (run.tainted) s.debug = true;
   return s;
 }
@@ -679,8 +666,7 @@ function chargeStr() { return Math.max(PING_MIN_STRENGTH, Math.min(1, F.chargeT 
 const OVERLAYS = ['title', 'howto', 'pause', 'result', 'boon', 'surface'];
 function showOverlay(id) { OVERLAYS.forEach(o => $(o).classList.toggle('show', o === id)); }
 function silence() { S('swim', 0); S('creature', 0, false); S('breath', 0); S('charge', 0); }
-function startGame(e) {
-  if (!e || !e.kodamaMode) runMode = 'normal';   // タイトルの「はじめる」はいつもの潜行
+function startGame() {
   initAudio(); S('ui');
   const st = loadStore();
   if (!st.howtoSeen) { mode = 'howto'; showOverlay('howto'); return; }
@@ -707,20 +693,19 @@ function toTitle() {
 }
 $('startBtn').onclick = () => startGame();
 // 「タップして始める／画面をクリックして始める」：タイトルの何もない所のタップで、音を有効にしていつもの潜行を始める（千早 M-2）
-// ボタンとその並び（難易度・今日の洞窟/ランキング・設定/用語）の上は除く（押し間違いで始まらないように）
+// ボタンとその並び（難易度・ランキング・設定/用語）の上は除く（押し間違いで始まらないように）
 $('title').addEventListener('click', e => {
   if (mode !== 'title' || !$('title').classList.contains('show')) return;
   if (e.target.closest('button, a, input, select, textarea, label, .diff, .rk-open, .pnl-open')) return;
   initAudio(); startGame();
 });
-// 潜行を始める口（タイトルの「今日の洞窟」ボタンなど、柏木の index.html から）：window.kodama.startRun({ mode: 'daily' | 'normal' })
+// 潜行を始める口（柏木の ranking.js などから）：window.kodama.startRun({ mode: 'normal' })。今日の洞窟はなくした（program8）ので 'normal' 以外は false
 function startRun({ mode: m = 'normal' } = {}) {
-  if (mode !== 'title' && mode !== 'result') return false;
-  runMode = m === 'daily' ? 'daily' : 'normal';
-  startGame({ kodamaMode: true });
+  if (m !== 'normal' || (mode !== 'title' && mode !== 'result')) return false;
+  startGame();
   return true;
 }
-window.kodama = Object.assign(window.kodama || {}, { startRun, todayKey, dailySeed });
+window.kodama = Object.assign(window.kodama || {}, { startRun });
 // lastSummary は getter のまま置く（Object.assign だと作った時点の null が写るだけになる）
 Object.defineProperty(window.kodama, 'lastSummary', { get: () => lastSummary, enumerable: true, configurable: true });
 $('diveBtn').onclick = e => { e.stopPropagation(); closeHowto(); };
@@ -773,22 +758,9 @@ function recordRun(total, reached, band, rank) {
   st.plays = (st.plays || 0) + 1;
   if (isBest) st.best = { score: total, depth: Math.max(reached, st.best ? st.best.depth : 0), rank };
   else st.best.depth = Math.max(st.best.depth || 0, reached);
+  delete st.daily;   // 今日の洞窟（なくした。program8）の記録が残っていたら消す
   saveStore(st);
   return { newDepth, newScore, isBest };
-}
-
-// 今日の洞窟の記録（PMO）：kodamakuguri-v1 の daily = { date, best, depth } に「その日の自己ベスト」だけ持つ。
-// 日付が変わったら置き換える。best はその日の最高点、depth はその日に届いた一番深い層。plays は今まで通り数える
-function recordDaily(total, reached) {
-  const st = loadStore();
-  const d = st.daily && typeof st.daily === 'object' && st.daily.date === run.date ? st.daily : { date: run.date, best: 0, depth: 0 };
-  const newScore = total > (d.best || 0), newDepth = reached > (d.depth || 0);
-  if (newScore) d.best = total;
-  if (newDepth) d.depth = reached;
-  st.daily = d;
-  st.plays = (st.plays || 0) + 1;
-  saveStore(st);
-  return { newDepth, newScore, isBest: newScore };
 }
 
 // surfaced：凪の間の「浮上の口」から浮上して終えた（15-7・program3 の案）
@@ -803,7 +775,7 @@ function endRun(surfaced) {
   const reached = F.idx + 1;   // 到達した層（灯籠が尽きた層。凪の間なら、その前に抜けた層）
   const band = bandOf(reached);
   const rdef = F.rest ? floorDef(reached) : F.def;
-  const rec = run.mode === 'daily' ? recordDaily(total, reached) : recordRun(total, reached, band.name, rank);   // 今日の洞窟は「潮」の記録に混ぜない（PMO）
+  const rec = recordRun(total, reached, band.name, rank);
   $('resTitle').textContent = surfaced ? '水面へ、帰ってきた' : `${band.name}で、潜行を終えた`;   // 文：星野 design6
   $('resLine').textContent = `第${rdef.num}層　${rdef.name}${band.id === 'asase' ? '（' + band.name + '）' : ''}${surfaced ? 'から戻った。' : 'まで潜った。'}`;
   $('resRank').textContent = rank;
@@ -834,19 +806,10 @@ function endRun(surfaced) {
   if (surfaced) $('resLine').insertAdjacentHTML('beforeend', '<br><span style="font-size:0.85em;opacity:0.7">鐘の音は、まだ下から聞こえる。</span>');
   const st = loadStore();
   // 最深記録と点の自己ベストは行を分ける（目黒 軽微5）
-  const bestLines = run.mode === 'daily'
-    // 今日の洞窟：その日の自己ベスト（最深はその日に届いた一番深い層）
-    ? [rec.newDepth ? `今日の最深更新　第${reached}層` : `今日の最深　第${st.daily.depth}層`,
-      rec.newScore ? `今日の自己ベスト更新　${total}点` : `今日の自己ベスト　${st.daily.best}点`]
-    : [rec.newDepth ? `最深記録更新　第${reached}層` : `最深記録　第${(st.bestDepth || {})[run.diff] || reached}層`];
-  if (run.mode !== 'daily' && rec.newScore) bestLines.push(`点の自己ベスト更新　${total}点`);
+  const bestLines = [rec.newDepth ? `最深記録更新　第${reached}層` : `最深記録　第${(st.bestDepth || {})[run.diff] || reached}層`];
+  if (rec.newScore) bestLines.push(`点の自己ベスト更新　${total}点`);
   $('resBest').innerHTML = bestLines.join('<br>');
   floaters.length = 0;   // 結果画面の後ろに、できごとの文字を残さない（目黒 軽微3）
-  // 今日の洞窟：見出し「今日の洞窟　12月28日」（文は仮）
-  let dh = $('resDaily');
-  if (!dh) { dh = document.createElement('div'); dh.id = 'resDaily'; dh.className = 'line'; dh.style.cssText = 'opacity:0.75;font-size:0.9em;margin-bottom:2px;letter-spacing:0.1em'; $('resTitle').before(dh); }
-  if (run.mode === 'daily') { const [, mm, dd2] = run.date.split('-').map(Number); dh.textContent = `今日の洞窟　${mm}月${dd2}日`; dh.style.display = ''; }
-  else dh.style.display = 'none';
   showOverlay('result');
   emitRunEnd(makeRunSummary(surfaced, total));   // ランキングへ送る材料（送るかどうか・debug の扱いは柏木の側）
 }
@@ -2804,12 +2767,6 @@ function drawHUD() {
   const hudName = F.def.rest ? F.def.name : `第${F.def.num}層　${F.def.name}`;
   ctx.fillText(hudName, left, top + 6);
   ctx.shadowBlur = 0;
-  // 今日の洞窟：層の名前の右に小さく（千早 軽微 L-3）
-  if (run.mode === 'daily') {
-    const nw = ctx.measureText(hudName).width;
-    ctx.font = `400 11px ${FONT_GOTHIC}`; ctx.fillStyle = rgba(C.LANTERN, 0.8);
-    ctx.fillText('今日の洞窟', left + nw + 10, top + 7);
-  }
   const bw = Math.min(180, W * 0.36), by = top + 24;
   const r = Math.max(0, F.breath / F.breathMax);
   // 息：細い光の糸。端に小さな泡の粒。少ないときは橙でゆっくり明滅
@@ -2986,8 +2943,8 @@ const DEV_HOST = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
 const TAINT_KEYS = new Set(['run', 'F', 'dbg', 'start', 'ping', 'debugKey', 'step', 'key']);
 if (DEBUG || DEV_HOST) window.__kodama = new Proxy({
   FLOORS, BANDS, floorDef, DIFFICULTY, get run() { return run; }, get F() { return F; }, get mode() { return mode; }, dbg,
-  start: () => beginRun(), startRun, todayKey, dailySeed, get lastSummary() { return lastSummary; },
-  // 同じ seed で層 n（1から）の洞窟・異変を作る（今日の洞窟の再現の確かめ用。run は触らない）
+  start: () => beginRun(), startRun, get lastSummary() { return lastSummary; },
+  // 同じ seed で層 n（1から）の洞窟・異変を作る（seed から同じ洞窟が再現できるかの確かめ用。run は触らない）
   floorSig: (seed, n, lastAnomaly = null) => {
     const sd = (seed + (n - 1) * 1013) >>> 0, base = makeFloorDef(n, FLOORS, seed);
     const anomaly = AN.pickAnomaly(n, base.band, sd, lastAnomaly), def = anomDefaults(AN.applyAnomaly(base, anomaly));

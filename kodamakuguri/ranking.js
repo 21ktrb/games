@@ -1,14 +1,16 @@
 // ranking.js（柏木）：オンラインランキングの画面と送受信
 //
+// 板：難易度（凪・潮・嵐）ごとに「デイリー（日本時間のその日）・ウィークリー（月曜はじまりの週）・今まで」の3つ
 // つなぎ方
 //   index.html：<script type="module" src="./ranking.js"></script>（main.js の後）
-//     タイトル  … #dailyBtn（今日の洞窟）→ window.kodama.startRun({mode:'daily'})（堅田）、#rankBtn（ランキング）→ 一覧
-//     結果画面  … 「タイトルへ」の横の #rkPostBtn（ランキングに載せる）。自動では送らない
+//     タイトル  … #rankBtn（ランキング）→ 一覧
+//     結果画面  … 「タイトルへ」の横の #rkPostBtn。潜行が終わったら**自動で送り**、ここに結果（今日・今週・今までの順位）を出す
 //   main.js（堅田）：結果画面のとき CustomEvent 'kodama:runend'（detail = 潜行の要約）を出す。ここはそれを受けるだけ
-//   settings.js：設定画面の「ランキングの名前」から openNameDialog() を呼ぶ
+//     debug:true の要約は送らない。名前がまだ無ければ、潜行が終わったときに名前を聞く（やめたらその回は送らず、次の潜行でまた聞く）
+//   settings.js：設定画面の「ランキングの名前」から changeName()、「ランキングに自動で載せる（入／切）」は rank.auto
 // サーバー：Cloudflare Worker の /api/ranking（worker/src/index.js）。場所は下の API_BASE の1か所だけ
-//   API_BASE が空なら「ランキングは準備中」（送らない・一覧も出さない）。通じないときは静かに「いまは送れない」
-// 保存：kodamakuguri-v1 の rank: { id, name, posted }（id はこの端末のランダムな文字列。ほかの項目には触らない）
+//   API_BASE が空なら「ランキングは準備中」（送らない・一覧も出さない）。通じないときは「送れなかった（もう一度送る）」
+// 保存：kodamakuguri-v1 の rank: { id, name, posted, auto }（id はこの端末のランダムな文字列。auto が false なら送らない。既定は送る）
 // 確かめ：tools/ranking_mock.html（偽物サーバーでゲームを開く）。ローカルの Worker に向けるときは
 //   index.html?api=http://127.0.0.1:8787（?api= は localhost / 127.0.0.1 で開いたときだけ効く。公開先では無視する）
 
@@ -27,12 +29,13 @@ const API = (() => {
 const NAME_MAX = 10;
 const TIMEOUT_MS = 8000;
 const DIFF_NAME = { nagi: '凪', shio: '潮', arashi: '嵐' };
-const TABS = [
-  { board: 'daily', label: '今日の洞窟' },
-  { board: 'normal', diff: 'nagi', label: '凪' },
-  { board: 'normal', diff: 'shio', label: '潮' },
-  { board: 'normal', diff: 'arashi', label: '嵐' },
+const DIFFS = ['nagi', 'shio', 'arashi'];
+const PERIODS = [
+  { board: 'daily', label: 'デイリー', short: '今日' },
+  { board: 'weekly', label: 'ウィークリー', short: '今週' },
+  { board: 'all', label: '今まで', short: '今まで' },
 ];
+const RETRY_MS = 30500;   // 連投（30秒に1回）に当たったら、少し待って1回だけ送り直す
 // サーバーの error → 画面の言葉
 const NAME_ERR = {
   name_empty: '名前を入れてください。',
@@ -48,7 +51,7 @@ function loadStore() { try { const o = JSON.parse(localStorage.getItem(STORE_KEY
 function saveStore(o) { try { localStorage.setItem(STORE_KEY, JSON.stringify(o)); } catch (e) { } }
 function readRank() {
   const r = loadStore().rank;
-  return r && typeof r === 'object' ? { id: typeof r.id === 'string' ? r.id : null, name: typeof r.name === 'string' ? r.name : '', posted: !!r.posted } : { id: null, name: '', posted: false };
+  return r && typeof r === 'object' ? { id: typeof r.id === 'string' ? r.id : null, name: typeof r.name === 'string' ? r.name : '', posted: !!r.posted, auto: r.auto !== false } : { id: null, name: '', posted: false, auto: true };
 }
 function writeRank(patch) { const st = loadStore(); st.rank = { ...readRank(), ...patch }; saveStore(st); }
 function newId() {
@@ -58,11 +61,14 @@ function newId() {
 }
 function playerId() { let { id } = readRank(); if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) { id = newId(); writeRank({ id }); } return id; }
 export function getName() { return readRank().name; }
+// 設定画面から：ランキングに自動で載せるか（既定は入）
+export function getAutoPost() { return readRank().auto; }
+export function setAutoPost(on) { writeRank({ auto: !!on }); }
 
-// ---------- 日付（表示用。正しい日付・seed は堅田さんの window.kodama.todayKey） ----------
+// ---------- 日付（表示用。板の期間はサーバーが決める。ここは見出しと「前の日／前の週」のため） ----------
 const jstDate = (ms = Date.now()) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
-const todayKey = () => { try { return window.kodama?.todayKey?.() || jstDate(); } catch (e) { return jstDate(); } };
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const weekStart = d => addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
 const md = d => { const [, m, dd] = d.split('-'); return `${+m}月${+dd}日`; };
 
 // ---------- 通信 ----------
@@ -89,9 +95,7 @@ async function call(method, query, body) {
 const CSS = `
 .rk-open { display: flex; justify-content: center; gap: 10px; margin: 12px 0 0; flex-wrap: wrap; }
 .rk-open button.btn { min-height: 40px; min-width: 132px; font-size: 14px; padding: 6px 14px; }
-#dailyBtn { border-color: var(--gold); }
-#dailyBtn:hover { background: rgba(255, 209, 102, 0.14); }
-/* 結果画面：「タイトルへ」と「ランキングに載せる」を横に並べる（高さを増やさない） */
+/* 結果画面：「タイトルへ」と、ランキングの結果（#rkPostBtn）を横に並べる（高さを増やさない） */
 #result .stack .rkrow { display: flex; justify-content: center; gap: 10px; margin: 10px auto; }
 #result .stack .rkrow button { margin: 0; }
 #result .stack .rkrow.two button { min-width: 0; flex: 0 1 172px; padding-left: 8px; padding-right: 8px; letter-spacing: 0.04em; font-size: 14px; }
@@ -100,16 +104,18 @@ const CSS = `
 #rkPostBtn:hover:not(:disabled) { background: rgba(255, 209, 102, 0.14); }
 #rkPostBtn.good { color: var(--gold); }
 #rkPostBtn:disabled { border-color: rgba(127, 232, 255, 0.25); color: var(--dim); cursor: default; background: transparent; }
+/* 送った結果は2行：「今日 3位・今週 5位」／「今まで 12位　見る」（360 幅のボタン 158px に収まる大きさ） */
+#result .stack .rkrow.two #rkPostBtn.ranks { font-size: 13px; line-height: 1.35; letter-spacing: 0.02em; padding-top: 4px; padding-bottom: 4px; }
+#rkPostBtn .ln { display: block; white-space: nowrap; }
 .rksr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 #ranking .card { max-width: 520px; }
-.rk-tabs { display: flex; justify-content: center; align-items: flex-end; gap: 6px; flex-wrap: nowrap; margin: 0 0 10px; }
-.rk-tabs .grp { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-.rk-tabs .grp > span { font-size: 11px; color: var(--dim); letter-spacing: 0.1em; }
-.rk-tabs .grp > div { display: flex; gap: 4px; }
+.rk-tabs { display: flex; justify-content: center; align-items: flex-end; gap: 6px; flex-wrap: nowrap; margin: 0 0 8px; }
+.rk-tabs.per button { min-width: 84px; }
+.rk-tabs.dif { margin-bottom: 10px; }
+.rk-tabs.dif button { min-width: 52px; }
 .rk-tabs button { font: inherit; font-size: 14px; color: var(--dim); background: transparent; border: 1px solid rgba(127, 232, 255, 0.3); border-radius: 6px; padding: 6px 11px; cursor: pointer; min-height: 40px; min-width: 44px; }
 .rk-tabs button[aria-selected=true] { color: #ffffff; border-color: var(--cyan); background: rgba(127, 232, 255, 0.15); }
-.rk-tabs .daily button[aria-selected=true] { border-color: var(--gold); background: rgba(255, 209, 102, 0.14); }
-.rk-tabs .sep { width: 1px; align-self: stretch; background: rgba(127, 232, 255, 0.15); margin: 0 4px; }
+.rk-tabs.per button[aria-selected=true] { border-color: var(--gold); background: rgba(255, 209, 102, 0.14); }
 .rk-sub { display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: 12px; margin: 0 0 6px; min-height: 30px; gap: 8px; }
 .rk-sub button { font: inherit; font-size: 12px; color: var(--cyan); background: transparent; border: 1px solid rgba(127, 232, 255, 0.3); border-radius: 5px; padding: 5px 12px; cursor: pointer; min-height: 36px; }
 table.rk { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -122,7 +128,6 @@ table.rk tr.top1 td.r, table.rk tr.top2 td.r, table.rk tr.top3 td.r { color: var
 table.rk tr.me td { background: rgba(255, 209, 102, 0.16); color: #ffffff; }
 table.rk tr.me td.n::after { content: '（あなた）'; display: inline-block; white-space: nowrap; font-family: var(--gothic); font-size: 11px; color: var(--gold); margin-left: 4px; }
 .rk-retry { display: block; margin: 10px auto 0; font: inherit; font-size: 14px; color: var(--cyan); background: transparent; border: 1px solid rgba(127, 232, 255, 0.4); border-radius: 6px; padding: 6px 16px; min-height: 40px; cursor: pointer; }
-#rkDailyBest { color: var(--dim); font-size: 12px; margin-top: 6px; min-height: 1.3em; letter-spacing: 0.04em; }
 .rk-me { margin-top: 10px; border-top: 1px dashed rgba(255, 209, 102, 0.35); padding-top: 6px; }
 .rk-empty { color: var(--dim); font-size: 14px; text-align: center; padding: 24px 0; font-family: var(--mincho); }
 #rkName { z-index: 14; background: radial-gradient(ellipse at center, rgba(8, 16, 34, 0.96), rgba(5, 7, 15, 0.99)); }
@@ -134,18 +139,19 @@ table.rk tr.me td.n::after { content: '（あなた）'; display: inline-block; 
 @media (max-height: 940px) { #result .stack .rkrow { margin: 7px auto; } }
 @media (max-height: 720px) { #result .stack .rkrow { margin: 4px auto; } }
 @media (max-height: 460px) { #result .stack .rkrow { margin: 4px; } #result .stack .rkrow.two button { flex-basis: 160px; } }
-@media (max-width: 380px) { .rk-tabs button { padding: 6px 6px; font-size: 13px; } table.rk { font-size: 13px; } table.rk td.d { width: 4.4em; } }
+@media (max-width: 380px) { .rk-tabs button { padding: 6px 6px; font-size: 13px; } .rk-tabs.per button { min-width: 76px; } table.rk { font-size: 13px; } table.rk td.d { width: 4.4em; } }
 `;
 
 const RANKING_HTML = `
 <div class="card" role="dialog" aria-modal="true" aria-labelledby="rkTitle">
   <h2 id="rkTitle">ランキング</h2>
-  <div class="rk-tabs" id="rkTabs" role="tablist"></div>
+  <div class="rk-tabs per" id="rkPeriods" role="tablist" aria-label="期間"></div>
+  <div class="rk-tabs dif" id="rkDiffs" role="tablist" aria-label="難易度"></div>
   <div class="rk-sub" id="rkSub"></div>
   <div class="pnl-sec" id="rkBody"></div>
   <div class="pnl-foot">
     <button type="button" class="btn main" data-rk-close>閉じる</button>
-    <div class="hint"><span class="pc">←→ で切り替え　Esc で閉じる</span></div>
+    <div class="hint"><span class="pc">←→ 難易度　↑↓ 期間　Esc で閉じる</span></div>
   </div>
 </div>`;
 
@@ -222,77 +228,101 @@ export async function changeName() {
   }
 }
 
-// ---------- 結果画面の「ランキングに載せる」 ----------
-// ボタンは「タイトルへ」の横に1つだけ。送る前・送っている間・送った後を、このボタンの文字で見せる（結果画面の高さを増やさない）
-//   act：'send'（押すと送る）・'view'（押すと一覧を開く）・'off'（押せない）
-let summary = null, posting = false, postAct = 'off', postView = null;
-function setPost({ text, act = 'off', good = false, note = '', view = null }) {
+// ---------- 結果画面：自動で送る ----------
+// 「タイトルへ」の横の #rkPostBtn 1つに、送っている間・送った結果・送れなかった理由を出す（結果画面の高さを増やさない）
+//   act：'view'（押すと一覧を開く）・'send'（押すともう一度送る）・'name'（押すと名前を聞いて送る）・'off'（押せない）
+let shown = null;          // いま結果画面に出している潜行（{ s, state }）。結果画面を離れたら null
+let postAct = 'off', postView = null;
+function setPost({ text, lines = null, act = 'off', good = false, note = '' }) {
   const b = $('rkPostBtn'); if (!b) return;
   b.hidden = false; $('rkRow')?.classList.add('two');
-  b.textContent = text;
+  if (lines) b.innerHTML = lines.map(l => `<span class="ln">${esc(l)}</span>`).join(''); else b.textContent = text;
+  b.classList.toggle('ranks', !!lines);
   b.disabled = act === 'off';
   b.classList.toggle('good', good);
-  b.title = note || text;
-  postAct = act; postView = view;
-  const m = $('rkPostMsg'); if (m) m.textContent = note || text;   // 読み上げ用（画面には出さない）
+  b.title = note || (lines ? lines.join(' ') : text);
+  postAct = act;
+  const m = $('rkPostMsg'); if (m) m.textContent = note || b.title;   // 読み上げ用（画面には出さない）
 }
 function hidePost() {
-  const b = $('rkPostBtn'); if (b) b.hidden = true;
+  const b = $('rkPostBtn'); if (b) { b.hidden = true; b.textContent = ''; b.classList.remove('ranks', 'good'); }
   $('rkRow')?.classList.remove('two');
   postAct = 'off'; postView = null;
 }
+// 結果画面にまだ出ている潜行のときだけ、表示を変える（送り直しの途中で次の潜行に移っていたら、表示はしない）
+const showFor = (run, o) => { if (shown === run) setPost(o); };
+
 function onRunEnd(s) {
-  summary = s && typeof s === 'object' ? s : null;
-  posting = false;
-  if (!summary) { hidePost(); return; }
-  if (summary.debug) { setPost({ text: 'デバッグ中は送れない', note: 'デバッグ中の記録は、ランキングに送れません。' }); return; }
+  const summary = s && typeof s === 'object' ? s : null;
+  shown = null;
+  if (!summary || summary.mode !== 'normal') { hidePost(); return; }
+  const run = { s: summary, state: 'new', retried: false };
+  shown = run;
+  postView = { board: 'daily', diff: summary.diff };
+  if (summary.debug) { setPost({ text: 'デバッグ中は送らない', note: 'デバッグ中の記録は、ランキングに送りません。' }); return; }
   if (!API) { setPost({ text: 'ランキングは準備中', note: 'ランキングは準備中です。' }); return; }
-  const where = summary.mode === 'daily' ? `今日の洞窟（${md(summary.date || todayKey())}）` : `いつもの潜行・${DIFF_NAME[summary.diff] || ''}`;
-  setPost({ text: 'ランキングに載せる', act: 'send', note: `${where}のランキングに載せる` });
+  if (!readRank().auto) { setPost({ text: '自動で載せない設定', note: 'ランキングに自動で載せない設定です（設定画面で変えられます）。' }); return; }
+  autoPost(run);
 }
-function onPostClick() {
-  if (postAct === 'view' && postView) { uiSound(); openRanking(postView, 'result'); }
-  else if (postAct === 'send') postRun();
-}
-async function postRun() {
-  if (!summary || summary.debug || posting) return;
+// 名前が無ければ聞く（やめたらその回は送らない。次の潜行が終わったときにまた聞く）
+async function autoPost(run, { nameError = '' } = {}) {
+  if (run.state === 'sending' || run.state === 'done') return;
   let { name } = readRank();
-  let nameError = '';
   for (let tries = 0; tries < 5; tries++) {
     if (!name || nameError) {
+      run.state = 'asking';
       name = await openNameDialog({ error: nameError });
-      if (name == null) return;   // やめた：ボタンはそのまま
+      if (name == null) {
+        run.state = 'new';
+        showFor(run, { text: '名前を決めて載せる', act: 'name', note: '名前を決めると、この記録をランキングに載せます。' });
+        return;
+      }
     }
-    posting = true; setPost({ text: '送っています…' });
-    const r = await call('POST', null, { id: playerId(), name, summary });
-    posting = false;
+    run.state = 'sending';
+    showFor(run, { text: '送っています…' });
+    const r = await call('POST', null, { id: playerId(), name, summary: run.s });
+    run.state = 'new';
     // 名前を覚えるのは、サーバーに名前を断られなかったときだけ（断られた名前は残さない）
-    if (NAME_ERR[r.error]) { if (getName() === name) writeRank({ name: '' }); }
-    else writeRank({ name });
-    if (r.ok) {
-      writeRank({ posted: true });
-      const view = summary.mode === 'daily' ? { board: 'daily', date: summary.date } : { board: 'normal', diff: summary.diff };
-      const where = summary.mode === 'daily' ? '今日の洞窟' : `いつもの潜行・${DIFF_NAME[summary.diff]}`;
-      const rk = r.rank ? `${r.rank}位／${r.total}人` : '';
-      setPost({ text: rk ? `${rk}　見る` : '載せた　見る', act: 'view', good: true, view,
-        note: r.improved ? `${where}に載せた。${rk}` : `前の記録（${r.best}点）のほうが上だった。${rk}` });
-      summary = null;   // 同じ記録は2回送らない
+    if (NAME_ERR[r.error]) { if (getName() === name) writeRank({ name: '' }); nameError = NAME_ERR[r.error]; continue; }
+    writeRank({ name });
+    nameError = '';
+    if (r.ok) { run.state = 'done'; writeRank({ posted: true }); showRanks(run, r); return; }
+    if (r.error === 'too_soon' && !run.retried) {
+      // 連投（30秒に1回）：静かに待って、1回だけ送り直す
+      run.retried = true; run.state = 'waiting';
+      showFor(run, { text: '少し待ってから送ります', note: '続けて送れないため、少し待ってから自動で送ります。' });
+      setTimeout(() => { run.state = 'new'; autoPost(run); }, RETRY_MS);
       return;
     }
-    if (NAME_ERR[r.error]) { nameError = NAME_ERR[r.error]; continue; }
-    if (r.error === 'version') { setPost({ text: '古い版のため送れない', note: 'ゲームが新しくなっています。再読み込みしてから遊んでください。' }); summary = null; return; }
-    if (r.error === 'too_soon') { setPost({ text: '少し待って、もう一度', act: 'send', note: '続けて送れません。少し待ってから、もう一度押してください。' }); return; }
-    if (r.error === 'not_ready') { setPost({ text: 'ランキングは準備中', note: 'ランキングは準備中です。' }); return; }
-    if (r.error === 'offline' || r.error === 'server') { setPost({ text: 'いまは送れない（再送）', act: 'send', note: 'いまは送れません。押すと、もう一度送ります。' }); return; }
-    if (r.error === 'daily_date') { setPost({ text: '日付が変わった', note: '日付が変わったため、載せられなかった。' }); summary = null; return; }
-    setPost({ text: '受け付けられなかった', note: 'この記録は受け付けられなかった。' });   // 確かめで弾かれた（形・点・時間・日付など）
-    summary = null;
+    if (r.error === 'version') { run.state = 'done'; showFor(run, { text: '古い版のため送れない', note: 'ゲームが新しくなっています。再読み込みしてから遊んでください。' }); return; }
+    if (r.error === 'not_ready') { showFor(run, { text: 'ランキングは準備中', note: 'ランキングは準備中です。' }); return; }
+    if (r.error === 'offline' || r.error === 'server' || r.error === 'too_soon') {
+      showFor(run, { text: '送れなかった（もう一度送る）', act: 'send', note: 'いまは送れませんでした。押すと、もう一度送ります。' }); return;
+    }
+    run.state = 'done';   // 確かめで弾かれた（形・点・時間など）。理由は伏せる
+    showFor(run, { text: '受け付けられなかった', note: 'この記録は受け付けられなかった。' });
     return;
   }
 }
+// 送った結果：3つの板の順位を2行で
+function showRanks(run, r) {
+  const b = r.boards || {};
+  const rk = p => (b[p] && b[p].rank ? `${b[p].rank}位` : '—');
+  const lines = [`今日 ${rk('daily')}・今週 ${rk('weekly')}`, `今まで ${rk('all')}　見る`];
+  const where = `いつもの潜行・${DIFF_NAME[run.s.diff] || ''}`;
+  const note = `${where}のランキング：` + PERIODS.map(p => `${p.short} ${rk(p.board)}${b[p.board] ? '／' + b[p.board].total + '人' : ''}${b[p.board] && b[p.board].improved === false ? '（前の記録のほうが上）' : ''}`).join('、') + '。押すと一覧を開きます。';
+  showFor(run, { lines, act: 'view', good: true, note });
+}
+function onPostClick() {
+  const run = shown;
+  if (postAct === 'view' && postView) { uiSound(); openRanking(postView, 'result'); }
+  else if (postAct === 'send' && run) { uiSound(); autoPost(run); }
+  else if (postAct === 'name' && run) { uiSound(); autoPost(run); }
+}
 
 // ---------- 一覧 ----------
-let built = false, openFrom = null, cur = 0, dailyDate = null, reqNo = 0, focusMe = false;
+// 上に期間（デイリー・ウィークリー・今まで）、その下に難易度（凪・潮・嵐）
+let built = false, openFrom = null, curP = 0, curD = 1, dayKey = null, weekKey = null, reqNo = 0, focusMe = false;
 function build() {
   if (built) return;
   built = true;
@@ -305,32 +335,32 @@ function build() {
   $('rkNameIn').addEventListener('input', () => { updateCount(); $('rkNameErr').textContent = ''; });
   $('rkNameOk').onclick = submitName;
   $('rkNameNo').onclick = () => { uiSound(); closeName(null); };
-  // タブ
-  const tabs = $('rkTabs');
-  const mk = (i) => { const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'tab'); b.textContent = TABS[i].label; b.dataset.i = i; b.onclick = () => { uiSound(); selectTab(i); }; return b; };
-  const g1 = document.createElement('div'); g1.className = 'grp daily'; g1.innerHTML = '<span>日替わり</span><div></div>'; g1.lastChild.appendChild(mk(0));
-  const sep = document.createElement('div'); sep.className = 'sep';
-  const g2 = document.createElement('div'); g2.className = 'grp'; g2.innerHTML = '<span>いつもの潜行</span><div></div>';
-  for (let i = 1; i < TABS.length; i++) g2.lastChild.appendChild(mk(i));
-  tabs.append(g1, sep, g2);
+  const mk = (label, data, fn) => { const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'tab'); b.textContent = label; Object.assign(b.dataset, data); b.onclick = () => { uiSound(); fn(); }; return b; };
+  PERIODS.forEach((p, i) => $('rkPeriods').appendChild(mk(p.label, { p: i }, () => selectTab(i, curD))));
+  DIFFS.forEach((d, i) => $('rkDiffs').appendChild(mk(DIFF_NAME[d], { d: i }, () => selectTab(curP, i))));
 }
-function selectTab(i) {
-  cur = (i + TABS.length) % TABS.length;
-  $('rkTabs').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(+b.dataset.i === cur)));
+function selectTab(p, d) {
+  curP = (p + PERIODS.length) % PERIODS.length; curD = (d + DIFFS.length) % DIFFS.length;
+  $('rkPeriods').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(+b.dataset.p === curP)));
+  $('rkDiffs').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(+b.dataset.d === curD)));
   load();
 }
 export function isRankingOpen() { return !!$('ranking')?.classList.contains('show'); }
-// view：{ board, date?, diff? }。from：戻る先のオーバーレイの id
+// タイトルで選んでいる難易度（無ければ潮）
+function titleDiff() { const d = document.querySelector('[data-diff].sel')?.dataset.diff; return DIFFS.includes(d) ? d : 'shio'; }
+// view：{ board: 'daily'|'weekly'|'all', diff }。from：戻る先のオーバーレイの id
 export function openRanking(view, from) {
   build();
   const ov = from || document.querySelector('.overlay.show:not(.panel)')?.id || null;
   openFrom = ov; if (ov) $(ov)?.classList.remove('show');
-  dailyDate = (view && view.date) || todayKey();   // 毎回、渡された日（無ければ今日）から
-  focusMe = ov === 'result';   // 結果画面の「n位　見る」から：読み終えたら自分の行へ寄せる
-  const i = view && view.board === 'normal' ? TABS.findIndex(t => t.diff === view.diff) : 0;
+  const today = jstDate();
+  dayKey = today; weekKey = weekStart(today);   // 毎回、今日・今週から
+  focusMe = ov === 'result';   // 結果画面から：読み終えたら自分の行へ寄せる
+  const p = Math.max(0, PERIODS.findIndex(x => x.board === (view && view.board)));
+  const d = DIFFS.indexOf(view && DIFFS.includes(view.diff) ? view.diff : titleDiff());
   $('ranking').classList.add('show'); $('ranking').scrollTop = 0;
-  selectTab(Math.max(0, i));
-  if (!isTouch()) $('rkTabs').querySelector('[aria-selected=true]')?.focus({ preventScroll: true });
+  selectTab(p, d);
+  if (!isTouch()) $('rkPeriods').querySelector('[aria-selected=true]')?.focus({ preventScroll: true });
 }
 export function closeRanking() {
   if (!isRankingOpen()) return;
@@ -338,19 +368,25 @@ export function closeRanking() {
   if (openFrom) $(openFrom)?.classList.add('show');
   openFrom = null;
 }
+function subLine(sub) {
+  const per = PERIODS[curP].board, today = jstDate(), thisWeek = weekStart(today);
+  const btn = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.onclick = () => { uiSound(); fn(); load(); }; return b; };
+  if (per === 'daily') {
+    sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・${md(dayKey)}${dayKey === today ? '（今日）' : ''}</span>`;
+    sub.appendChild(dayKey === today ? btn('前の日を見る', () => { dayKey = addDays(today, -1); }) : btn('今日を見る', () => { dayKey = today; }));
+  } else if (per === 'weekly') {
+    sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・${md(weekKey)}〜${md(addDays(weekKey, 6))}${weekKey === thisWeek ? '（今週）' : ''}</span>`;
+    sub.appendChild(weekKey === thisWeek ? btn('前の週を見る', () => { weekKey = addDays(thisWeek, -7); }) : btn('今週を見る', () => { weekKey = thisWeek; }));
+  } else sub.innerHTML = `<span>${DIFF_NAME[DIFFS[curD]]}・これまでの記録</span>`;
+}
 async function load() {
-  const t = TABS[cur], no = ++reqNo;
+  const per = PERIODS[curP].board, diff = DIFFS[curD], no = ++reqNo;
   const sub = $('rkSub'), body = $('rkBody');
-  const today = todayKey();
-  if (t.board === 'daily') {
-    sub.innerHTML = `<span>${md(dailyDate)}の洞窟・潮${dailyDate === today ? '（今日）' : ''}</span>`;
-    const b = document.createElement('button'); b.type = 'button';
-    b.textContent = dailyDate === today ? '昨日を見る' : '今日を見る';
-    b.onclick = () => { uiSound(); dailyDate = dailyDate === today ? addDays(today, -1) : today; load(); };
-    sub.appendChild(b);
-  } else sub.innerHTML = `<span>難易度 ${DIFF_NAME[t.diff]}・これまでの記録</span>`;
+  subLine(sub);
   body.innerHTML = '<div class="rk-empty">読み込み中…</div>';
-  const q = t.board === 'daily' ? { board: 'daily', date: dailyDate } : { board: 'normal', diff: t.diff };
+  const q = { board: per, diff };
+  if (per === 'daily') q.date = dayKey;
+  if (per === 'weekly') q.week = weekKey;
   const { id } = readRank(); if (id) q.id = id;
   const r = await call('GET', q);
   if (no !== reqNo || !isRankingOpen()) return;
@@ -368,7 +404,7 @@ const rowHtml = x => `<tr class="${x.me ? 'me ' : ''}${x.rank <= 3 ? 'top' + x.r
   `<td class="d">第${x.depth}層${x.surfaced ? '↑' : ''}</td><td class="s">${x.score}</td></tr>`;
 function renderList(body, r) {
   const top = Array.isArray(r.top) ? r.top : [];
-  if (!top.length) { body.innerHTML = `<div class="rk-empty">${TABS[cur].board === 'daily' ? 'まだ誰も潜っていない。' : 'まだ記録がない。'}</div>`; return; }
+  if (!top.length) { body.innerHTML = `<div class="rk-empty">${PERIODS[curP].board === 'all' ? 'まだ記録がない。' : 'まだ誰も潜っていない。'}</div>`; return; }
   let html = `<table class="rk"><tbody>${top.map(rowHtml).join('')}</tbody></table>`;
   if (r.me && !top.some(x => x.me)) html += `<table class="rk rk-me"><tbody>${rowHtml({ ...r.me, me: true })}</tbody></table>`;
   html += `<p class="pnl-note" style="text-align:right">${r.total}人　↑は水面へ帰った記録</p>`;
@@ -376,26 +412,6 @@ function renderList(body, r) {
 }
 
 // ---------- つなぐ ----------
-function startDaily() {
-  uiSound();
-  try {
-    if (typeof window.kodama?.startRun === 'function') { window.kodama.startRun({ mode: 'daily' }); return; }
-  } catch (e) { console.warn('[ranking] startRun', e); }
-  const m = document.querySelector('#bestLine'); if (m) m.textContent = '今日の洞窟は、まだ準備中。';
-}
-// タイトル：今日の洞窟の自己ベスト（kodamakuguri-v1 の daily = { date, best, depth }。堅田さんが書く。ここは読むだけ）
-function dailyBestText() {
-  const d = loadStore().daily;
-  if (d && typeof d === 'object' && d.date === todayKey()) return `今日の洞窟　自己ベスト ${Number(d.best) || 0}点`;
-  return '今日の洞窟は、まだ潜っていない';
-}
-function showDailyBest() {
-  let el = $('rkDailyBest');
-  const open = document.querySelector('#title .rk-open');
-  if (!el && open) { el = document.createElement('div'); el.id = 'rkDailyBest'; open.after(el); }
-  if (el) el.textContent = dailyBestText();
-}
-
 // キー：一覧・名前の入力が開いている間は main.js にキーを渡さない
 window.addEventListener('keydown', e => {
   const nameOpen = $('rkName')?.classList.contains('show');
@@ -409,27 +425,26 @@ window.addEventListener('keydown', e => {
   e.stopImmediatePropagation();
   if (e.code === 'Escape') { e.preventDefault(); uiSound(); closeRanking(); }
   else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
-    e.preventDefault(); uiSound(); selectTab(cur + (e.code === 'ArrowRight' ? 1 : -1));
-    $('rkTabs').querySelector('[aria-selected=true]')?.focus({ preventScroll: true });
+    e.preventDefault(); uiSound(); selectTab(curP, curD + (e.code === 'ArrowRight' ? 1 : -1));
+    $('rkDiffs').querySelector('[aria-selected=true]')?.focus({ preventScroll: true });
+  } else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+    e.preventDefault(); uiSound(); selectTab(curP + (e.code === 'ArrowDown' ? 1 : -1), curD);
+    $('rkPeriods').querySelector('[aria-selected=true]')?.focus({ preventScroll: true });
   }
 }, true);
 window.addEventListener('kodama:runend', e => onRunEnd(e.detail));
-// 結果画面から離れたら、送るボタンを隠す（次の潜行の結果で出し直す）
 function boot() {
   build();
-  $('dailyBtn')?.addEventListener('click', e => { e.stopPropagation(); startDaily(); });
   $('rankBtn')?.addEventListener('click', e => { e.stopPropagation(); uiSound(); openRanking(null, 'title'); });
   $('rkPostBtn')?.addEventListener('click', e => { e.stopPropagation(); onPostClick(); });
-  showDailyBest();
-  const ttl = $('title');
-  if (ttl) new MutationObserver(() => { if (ttl.classList.contains('show')) showDailyBest(); }).observe(ttl, { attributes: true, attributeFilter: ['class'] });
+  // 結果画面から離れたら、結果の表示を隠す（送り直しの途中なら、送るのは続ける）
   const res = $('result');
   if (res) new MutationObserver(() => {
     if (res.classList.contains('show') || isRankingOpen() || nameResolve) return;
-    summary = null; hidePost();
+    shown = null; hidePost();
   }).observe(res, { attributes: true, attributeFilter: ['class'] });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 
 // 確かめ用（tools/ranking_mock.html から）
-window.__ranking = { onRunEnd, postRun, openRanking, closeRanking, changeName, readRank, get summary() { return summary; } };
+window.__ranking = { onRunEnd, autoPost: () => shown && autoPost(shown), openRanking, closeRanking, changeName, readRank, getAutoPost, setAutoPost, get shown() { return shown; } };

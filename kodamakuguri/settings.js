@@ -148,10 +148,10 @@ button.btn.sub.gl-back { display: block; margin: 0 0 18px; min-height: 40px; }  
 @media (max-height: 720px) and (min-height: 461px) {
   .overlay.panel { --pt: max(14px, env(safe-area-inset-top, 0px)); }
   .overlay.panel h2 { margin-bottom: 8px; }
-  .pnl-sec { padding: 8px 12px; margin-bottom: 8px; }
-  .pnl-head { margin-bottom: 4px; }
-  .pnl-row { min-height: 38px; }
-  button.tgl { min-height: 40px; padding-top: 6px; }
+  .pnl-sec { padding: 6px 12px; margin-bottom: 8px; }
+  .pnl-head { margin-bottom: 2px; }
+  .pnl-row { min-height: 34px; }
+  button.tgl { min-height: 36px; padding-top: 4px; margin-top: 2px; }
 }
 /* 横向きなど低い画面では詰める（千早 L-9） */
 @media (max-height: 460px) {
@@ -195,6 +195,7 @@ const SETTINGS_HTML = `
   <div class="pnl-sec">
     <div class="pnl-head">ランキング</div>
     <div class="pnl-row"><label>名前</label><span id="rkNameShow" style="flex:1;min-width:0;word-break:break-all;font-family:var(--mincho)"></span><button type="button" class="btn sub" id="rkNameChange">変える</button></div>
+    <button type="button" class="tgl" id="tglRkAuto" aria-pressed="true"><span>ランキングに自動で載せる</span><span class="sw"></span></button>
   </div>
   <div class="pnl-foot">
     <button type="button" class="btn main" data-close>閉じる</button>
@@ -248,6 +249,12 @@ function build() {
     uiSound();
     import('./ranking.js').then(m => m.changeName()).catch(() => { }).finally(() => refreshSettingsUI());
   });
+  // ランキングに自動で載せる（kodamakuguri-v1 の rank.auto。既定は入。切なら ranking.js は送らない）
+  $('tglRkAuto').addEventListener('click', () => {
+    const st = loadStore(), rk = st.rank && typeof st.rank === 'object' ? st.rank : {};
+    st.rank = { ...rk, auto: rk.auto === false };   // 切⇔入
+    saveStore(st); uiSound(); refreshSettingsUI();
+  });
   refreshSettingsUI();
 }
 
@@ -265,6 +272,9 @@ function refreshSettingsUI() {
   const rk = loadStore().rank, nm = rk && typeof rk.name === 'string' ? rk.name : '';
   $('rkNameShow').textContent = nm || 'まだ決めていない';
   $('rkNameShow').style.color = nm ? '' : 'var(--dim)';
+  const auto = !(rk && rk.auto === false);
+  $('tglRkAuto').setAttribute('aria-pressed', String(auto));
+  $('tglRkAuto').querySelector('.sw').textContent = auto ? '入' : '切';
 }
 
 let toastTimer = 0;
